@@ -1,5 +1,5 @@
 import type { PageResult } from '@perfsense/core';
-import { BENCHMARK_MATRIX } from '@perfsense/benchmark-matrix';
+import { getMatrix } from '@perfsense/benchmark-matrix';
 
 /**
  * Required fingerprint cells that did not produce a usable value.
@@ -32,7 +32,7 @@ export function findRequiredFailures(
     ? new Set(Array.from(expectedFixtures, (fixture) => fixture.toLowerCase()))
     : null;
 
-  for (const contract of BENCHMARK_MATRIX) {
+  for (const contract of getMatrix()) {
     if (!contract.requiredMetrics || contract.requiredMetrics.length === 0) {
       continue;
     }

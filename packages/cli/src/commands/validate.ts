@@ -7,7 +7,7 @@ import type {
   ValidityConfig,
 } from '@perfsense/core';
 import { median } from '@perfsense/statistics';
-import { BENCHMARK_MATRIX, isMetricApproved, getMetricUnit, getFixtureContract } from '@perfsense/benchmark-matrix';
+import { getMatrix, isMetricApproved, getMetricUnit, getFixtureContract } from '@perfsense/benchmark-matrix';
 import { environmentsMatch } from './env';
 import { loadConfig } from './report';
 
@@ -213,7 +213,7 @@ export function validateBaseline(
     "headless export fast-run path not exercised in this environment",
   );
 
-  for (const contract of BENCHMARK_MATRIX) {
+  for (const contract of getMatrix()) {
     const page = baseline.pages[contract.fixture];
     if (!page) {
       defects.push({

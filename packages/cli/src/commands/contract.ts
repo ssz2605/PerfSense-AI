@@ -1,6 +1,6 @@
 import type { BaselineData, ContractRow, ContractSummary, PageResult } from '@perfsense/core';
 import { MIN_RUNS } from '@perfsense/statistics';
-import { BENCHMARK_MATRIX, getFixtureContract, isMetricApproved } from '@perfsense/benchmark-matrix';
+import { getMatrix, getFixtureContract, isKnownFixture, isMetricApproved } from '@perfsense/benchmark-matrix';
 
 function collectValues(pageResult: PageResult, metric: string): number[] {
   return pageResult.runs
@@ -23,7 +23,24 @@ export function buildContract(current: PageResult[], baseline: BaselineData): Co
     }
   }
 
-  for (const contract of BENCHMARK_MATRIX) {
+  // Pages outside the contract (other projects) account for what they measured.
+  const measured = new Map<string, Set<string>>();
+  for (const page of [...current.map((p) => p.page), ...Object.keys(baseline.pages)]) {
+    if (getFixtureContract(page) || !isKnownFixture(page)) continue;
+    measured.set(
+      page,
+      new Set([
+        ...(currentByFixture.get(page.toLowerCase())?.runs ?? []).flatMap((r) => Object.keys(r.metrics)),
+        ...Object.keys(baseline.pages[page] ?? {}),
+      ]),
+    );
+  }
+  const contracts = [
+    ...getMatrix(),
+    ...Array.from(measured, ([fixture, metrics]) => ({ fixture, metrics: [...metrics] })),
+  ];
+
+  for (const contract of contracts) {
     const fixture = contract.fixture;
     const pageResult = currentByFixture.get(fixture.toLowerCase());
     for (const metric of contract.metrics) {

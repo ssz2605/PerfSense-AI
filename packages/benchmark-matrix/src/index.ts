@@ -350,10 +350,15 @@ export interface MatrixConfig {
    */
   matrix?: "musicblocks" | "none" | FixtureContract[];
   pages?: string[];
+  /** Fingerprints on pages no contract lists: compared for equality. */
+  exactMetrics?: string[];
+  /** Allowed difference per fingerprint on such pages. Default 0. */
+  exactTolerance?: Record<string, number>;
 }
 
 let activeMatrix: FixtureContract[] = BENCHMARK_MATRIX;
 let acceptUnlisted = false;
+let unlisted: Pick<FixtureContract, "exactMetrics" | "exactTolerance"> = {};
 
 /**
  * Selects the contract for this process. Without an explicit `matrix`, the
@@ -378,6 +383,12 @@ export function configureMatrix(config?: MatrixConfig | null): void {
       ? BENCHMARK_MATRIX
       : [];
   acceptUnlisted = choice !== "musicblocks";
+  if (config?.exactMetrics !== undefined && !Array.isArray(config.exactMetrics)) {
+    throw new Error('config "exactMetrics" must be a list of metric names');
+  }
+  unlisted = acceptUnlisted
+    ? { exactMetrics: config?.exactMetrics, exactTolerance: config?.exactTolerance }
+    : {};
 }
 
 /** The contracts currently in force. */
@@ -437,8 +448,7 @@ export function isMetricWarnOnly(fixture: string, metric: string): boolean {
  * behaviour.
  */
 export function isMetricExact(fixture: string, metric: string): boolean {
-  const contract = getFixtureContract(fixture);
-  if (!contract) return false;
+  const contract = getFixtureContract(fixture) ?? unlisted;
   const key = metric.toLowerCase();
   return (contract.exactMetrics ?? []).some((m) => m.toLowerCase() === key);
 }
@@ -448,8 +458,7 @@ export function isMetricExact(fixture: string, metric: string): boolean {
  * 0 for integer counters, so only a bit-identical value passes.
  */
 export function getExactTolerance(fixture: string, metric: string): number {
-  const contract = getFixtureContract(fixture);
-  if (!contract) return DEFAULT_EXACT_TOLERANCE;
+  const contract = getFixtureContract(fixture) ?? unlisted;
   const table = contract.exactTolerance ?? {};
   const match = Object.keys(table).find(
     (k) => k.toLowerCase() === metric.toLowerCase(),
