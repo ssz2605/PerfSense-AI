@@ -92,6 +92,18 @@ function normalCDF(x: number): number {
   return 0.5 * (1 + erf(x / Math.SQRT2));
 }
 
+/** Small deterministic PRNG so the same samples always give the same interval. */
+function seededRandom(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
 export function bootstrapCI(
   values: number[],
   nResamples = 1000,
@@ -101,20 +113,14 @@ export function bootstrapCI(
     const m = values.length === 1 ? values[0] : 0;
     return [m, m];
   }
+  const random = seededRandom(values.length * 2654435761);
   const medians: number[] = [];
   for (let i = 0; i < nResamples; i++) {
-    let sum = 0;
     const sample: number[] = [];
     for (let j = 0; j < values.length; j++) {
-      sample.push(values[Math.floor(Math.random() * values.length)]);
+      sample.push(values[Math.floor(random() * values.length)]);
     }
-    sample.sort((a, b) => a - b);
-    const mid = Math.floor(sample.length / 2);
-    medians.push(
-      sample.length % 2 !== 0
-        ? sample[mid]
-        : (sample[mid - 1] + sample[mid]) / 2,
-    );
+    medians.push(median(sample));
   }
   medians.sort((a, b) => a - b);
   const alpha = 1 - ciLevel;
@@ -123,45 +129,107 @@ export function bootstrapCI(
   return [medians[Math.max(0, lo)], medians[Math.min(nResamples - 1, hi - 1)]];
 }
 
+/** Ranks with ties given their average rank, in the input's order. */
+function midRanks(values: number[]): number[] {
+  const order = values.map((_, i) => i).sort((a, b) => values[a] - values[b]);
+  const ranks = new Array<number>(values.length);
+  let i = 0;
+  while (i < order.length) {
+    let j = i;
+    while (j < order.length && values[order[j]] === values[order[i]]) j++;
+    for (let k = i; k < j; k++) ranks[order[k]] = (i + 1 + j) / 2;
+    i = j;
+  }
+  return ranks;
+}
+
+/** Above this many rank assignments the normal approximation is used instead. */
+const MAX_EXACT_ASSIGNMENTS = 200000;
+
+function choose(n: number, k: number): number {
+  let r = 1;
+  for (let i = 1; i <= k; i++) r = (r * (n - k + i)) / i;
+  return r;
+}
+
+/**
+ * Two-sided Mann-Whitney U p-value. Exact (full permutation of the observed
+ * ranks, so ties are handled) for the small samples benchmarks produce; the
+ * tie- and continuity-corrected normal approximation beyond that.
+ */
 export function mannWhitneyU(baseline: number[], current: number[]): number {
   const n1 = baseline.length;
   const n2 = current.length;
   if (n1 === 0 || n2 === 0) return 1;
+  const ranks = midRanks([...baseline, ...current]);
+  const n = n1 + n2;
+  const expected = (n1 * (n + 1)) / 2;
+  let observed = 0;
+  for (let i = 0; i < n1; i++) observed += ranks[i];
+  const distance = Math.abs(observed - expected) - 1e-9;
 
-  interface Item {
-    value: number;
-    group: number;
-  }
-  const all: Item[] = [
-    ...baseline.map((v) => ({ value: v, group: 0 })),
-    ...current.map((v) => ({ value: v, group: 1 })),
-  ];
-  all.sort((a, b) => a.value - b.value);
-
-  const ranks: number[] = new Array(all.length);
-  let i = 0;
-  while (i < all.length) {
-    let j = i;
-    while (j < all.length && all[j].value === all[i].value) j++;
-    const avgRank = (i + 1 + j) / 2;
-    for (let k = i; k < j; k++) ranks[k] = avgRank;
-    i = j;
-  }
-
-  let R1 = 0;
-  for (let k = 0; k < all.length; k++) {
-    if (all[k].group === 0) R1 += ranks[k];
+  if (choose(n, n1) <= MAX_EXACT_ASSIGNMENTS) {
+    let total = 0;
+    let extreme = 0;
+    const walk = (start: number, taken: number, sum: number): void => {
+      if (taken === n1) {
+        total++;
+        if (Math.abs(sum - expected) >= distance) extreme++;
+        return;
+      }
+      for (let i = start; i <= n - (n1 - taken); i++) {
+        walk(i + 1, taken + 1, sum + ranks[i]);
+      }
+    };
+    walk(0, 0, 0);
+    return extreme / total;
   }
 
-  const U1 = R1 - (n1 * (n1 + 1)) / 2;
-  const U2 = n1 * n2 - U1;
-  const U = Math.min(U1, U2);
-  const meanU = (n1 * n2) / 2;
-  const sigmaU = Math.sqrt((n1 * n2 * (n1 + n2 + 1)) / 12);
+  const rankMean = (n + 1) / 2;
+  const spread = ranks.reduce((a, r) => a + (r - rankMean) ** 2, 0);
+  const sigma = Math.sqrt((n1 * n2 * spread) / (n * (n - 1)));
+  if (sigma === 0) return 1;
+  const z = Math.max(0, Math.abs(observed - expected) - 0.5) / sigma;
+  return 2 * (1 - normalCDF(z));
+}
 
-  if (sigmaU === 0) return 1.0;
-  const z = (U - meanU) / sigmaU;
-  return 2 * (1 - normalCDF(Math.abs(z)));
+export interface PairedTest {
+  /** Two-sided exact Wilcoxon signed-rank p-value. */
+  pValue: number;
+  /** Matched-pairs rank-biserial correlation, -1..1; positive = current larger. */
+  effect: number;
+}
+
+/**
+ * Wilcoxon signed-rank test on per-pair differences. Pairs are runs taken back
+ * to back, so drift in the host's speed cancels inside each pair instead of
+ * swamping the comparison.
+ */
+export function signedRankTest(baseline: number[], current: number[]): PairedTest {
+  const diffs = baseline
+    .slice(0, current.length)
+    .map((b, i) => current[i] - b)
+    .filter((d) => d !== 0);
+  const n = diffs.length;
+  if (n === 0) return { pValue: 1, effect: 0 };
+  const ranks = midRanks(diffs.map(Math.abs));
+  const total = ranks.reduce((a, b) => a + b, 0);
+  const positive = ranks.reduce((a, r, i) => a + (diffs[i] > 0 ? r : 0), 0);
+  const distance = Math.abs(positive - total / 2) - 1e-9;
+  const effect = (2 * positive - total) / total;
+
+  if (n <= 18) {
+    let extreme = 0;
+    for (let mask = 0; mask < 1 << n; mask++) {
+      let sum = 0;
+      for (let i = 0; i < n; i++) if (mask & (1 << i)) sum += ranks[i];
+      if (Math.abs(sum - total / 2) >= distance) extreme++;
+    }
+    return { pValue: extreme / (1 << n), effect };
+  }
+  const sigma = Math.sqrt(ranks.reduce((a, r) => a + r * r, 0) / 4);
+  const z = Math.max(0, Math.abs(positive - total / 2) - 0.5) / sigma;
+  return { pValue: 2 * (1 - normalCDF(z)), effect };
 }
 
 export function cliffsDelta(baseline: number[], current: number[]): number {
@@ -218,6 +286,8 @@ export interface ClassificationResult {
 
 /** Minimum number of runs per group before a statistical verdict is computed. */
 export const MIN_RUNS = 5;
+/** Paired comparisons need one more: 5 pairs cannot reach p < 0.05 (min 0.0625). */
+export const MIN_PAIRS = 6;
 /** Minimum |Cliff's delta| an effect must reach to be considered meaningful. */
 export const EFFECT_SIZE_THRESHOLD = 0.147;
 /** Maximum p-value accepted as "statistically significant" (two-sided). */
@@ -234,116 +304,58 @@ export const P_VALUE_THRESHOLD = 0.05;
  */
 export const DEFAULT_ABS_EPSILON = 1e-9;
 
-export function classifyRegression(
-  baseline: number[],
-  current: number[],
-  thresholds: {
-    warning: number;
-    fail: number;
-    absEpsilon?: number;
-    maxStatus?: "pass" | "warning";
-  },
-): ClassificationResult {
-  const baselineMedian = median(baseline);
-  const currentMedian = median(current);
-  const deltaPercent =
-    baselineMedian === 0
-      ? currentMedian > 0
-        ? 100
-        : 0
-      : ((currentMedian - baselineMedian) / baselineMedian) * 100;
-
-  const absEpsilon = thresholds.absEpsilon ?? DEFAULT_ABS_EPSILON;
-  const absDelta = currentMedian - baselineMedian;
-  if (
-    Math.abs(baselineMedian) < absEpsilon &&
-    Math.abs(absDelta) < absEpsilon
-  ) {
-    return {
-      status: "pass",
-      deltaPercent,
-      pValue: null,
-      effectSize: null,
-      confidenceInterval: null,
-      details: `both medians below noise floor (|baseline|=${baselineMedian}, |delta|=${absDelta} < epsilon=${absEpsilon}); treated as no change`,
-    };
-  }
-  let pValue: number | null = null;
-  let effectSize: number | null = null;
-  let confidenceInterval: [number, number] | null = null;
-  const enoughData = baseline.length >= MIN_RUNS && current.length >= MIN_RUNS;
-
-  if (enoughData) {
-    pValue = mannWhitneyU(baseline, current);
-    effectSize = Math.abs(cliffsDelta(baseline, current));
-    confidenceInterval = bootstrapCI(current, 1000, 0.95);
-  }
-
-  let status: "pass" | "warning" | "regression";
-  let details: string;
-
-  if (enoughData && pValue !== null && effectSize !== null) {
-    const significant =
-      pValue < P_VALUE_THRESHOLD && effectSize >= EFFECT_SIZE_THRESHOLD;
-    if (deltaPercent >= thresholds.fail && significant) {
-      status = "regression";
-      details =
-        `delta=${deltaPercent.toFixed(1)}% exceeds fail threshold ${thresholds.fail}% ` +
-        `and p=${pValue.toFixed(4)} < ${P_VALUE_THRESHOLD}, d=${effectSize.toFixed(2)} >= ${EFFECT_SIZE_THRESHOLD}`;
-    } else if (deltaPercent >= thresholds.warning) {
-      status = "warning";
-      details =
-        `delta=${deltaPercent.toFixed(1)}% exceeds warning threshold ${thresholds.warning}%` +
-        ` (p=${pValue.toFixed(4)}, d=${effectSize.toFixed(2)})`;
-    } else {
-      status = "pass";
-      details = `delta=${deltaPercent.toFixed(1)}% within thresholds`;
-    }
-  } else {
-    if (deltaPercent >= thresholds.fail) {
-      status = "regression";
-      details = `delta=${deltaPercent.toFixed(1)}% exceeds fail threshold ${thresholds.fail}% (delta-only)`;
-    } else if (deltaPercent >= thresholds.warning) {
-      status = "warning";
-      details = `delta=${deltaPercent.toFixed(1)}% exceeds warning threshold ${thresholds.warning}% (delta-only)`;
-    } else {
-      status = "pass";
-      details = `delta=${deltaPercent.toFixed(1)}% within thresholds`;
-    }
-  }
-
-  return capStatus(
-    { status, deltaPercent, pValue, effectSize, confidenceInterval, details },
-    thresholds.maxStatus,
-  );
+export interface ClassificationThresholds {
+  warning: number;
+  fail: number;
+  absEpsilon?: number;
+  maxStatus?: "pass" | "warning";
+  /** Changes smaller than this, in the metric's own unit, are not reported. */
+  minAbsDelta?: number;
+  /** A significant change of at least this percentage ignores a "warning" cap. */
+  severe?: number;
 }
 
 /**
- * Caps a classification at a ceiling status. This is how metrics with
- * unproven probes (queue depth, memory, drift) stay visible as warnings
- * without ever posting REGRESSION: astronomical relative deltas from
- * zero/residue baselines would otherwise sail past any finite fail
- * threshold (e.g. residue 5e-13 -> 5 reads as +1e15%).
+ * Three-state view of {@link classifyChange}. Below MIN_RUNS there is nothing to
+ * test, so it falls back to comparing the percentage against the thresholds.
  */
-function capStatus(
-  result: ClassificationResult,
-  maxStatus: "pass" | "warning" | undefined,
+export function classifyRegression(
+  baseline: number[],
+  current: number[],
+  thresholds: ClassificationThresholds,
 ): ClassificationResult {
-  if (maxStatus === "warning" && result.status === "regression") {
-    return {
-      ...result,
-      status: "warning",
-      details: result.details + ` [capped at warning by maxStatus]`,
-    };
+  const c = classifyChange(baseline, current, thresholds);
+  const delta =
+    c.deltaPercent ?? percentChange(c.baselineMedian, c.currentMedian);
+  let status: "pass" | "warning" | "regression" =
+    c.status === "regression" || c.status === "warning" ? c.status : "pass";
+  let details = c.details;
+  if (c.status === "inconclusive") {
+    status =
+      delta >= thresholds.fail
+        ? "regression"
+        : delta >= thresholds.warning
+          ? "warning"
+          : "pass";
+    details = `delta=${delta.toFixed(1)}% (delta-only: too few runs for a test)`;
+    if (thresholds.maxStatus === "pass") status = "pass";
+    else if (thresholds.maxStatus === "warning" && status === "regression")
+      status = "warning";
   }
-  if (maxStatus === "pass" && result.status !== "pass") {
-    return {
-      ...result,
-      status: "pass",
-      details: result.details + ` [capped at pass by maxStatus]`,
-    };
-  }
-  return result;
+  return {
+    status,
+    deltaPercent: delta,
+    pValue: c.pValue,
+    effectSize: c.effectSize,
+    confidenceInterval: c.confidenceInterval,
+    details,
+  };
+}
+
+/** Percentage change against |baseline|; a move off exactly zero reads as ±100%. */
+export function percentChange(baseline: number, current: number): number {
+  if (baseline === 0) return current > 0 ? 100 : current < 0 ? -100 : 0;
+  return ((current - baseline) / Math.abs(baseline)) * 100;
 }
 
 /** Six-state classification used by the PR report (superset of classifyRegression). */
@@ -385,6 +397,8 @@ export interface ChangeOptions {
   maxFreshDays?: number;
   /** Minimum |effectZ| (median shift in pooled-σ units) to trust an improvement. */
   minEffectZ?: number;
+  /** baseline[i] and current[i] were measured back to back. */
+  paired?: boolean;
 }
 
 /**
@@ -403,12 +417,7 @@ export interface ChangeOptions {
 export function classifyChange(
   baseline: number[],
   current: number[],
-  thresholds: {
-    warning: number;
-    fail: number;
-    absEpsilon?: number;
-    maxStatus?: "pass" | "warning";
-  },
+  thresholds: ClassificationThresholds,
   opts?: ChangeOptions,
 ): ChangeClassification {
   const maxFreshDays = opts?.maxFreshDays ?? 30;
@@ -446,22 +455,24 @@ export function classifyChange(
   }
 
   const absEpsilon = thresholds.absEpsilon ?? DEFAULT_ABS_EPSILON;
-  const absDelta = common.currentMedian - common.baselineMedian;
+  const paired = opts?.paired === true && baseline.length === current.length;
+  // Paired runs are summarised pair by pair, so a host that sped up or slowed
+  // down halfway through does not look like a change in the code.
+  const absDelta = paired
+    ? median(current.map((c, i) => c - baseline[i]))
+    : common.currentMedian - common.baselineMedian;
   const rawDelta =
-    common.baselineMedian === 0
-      ? common.currentMedian > 0
-        ? 100
-        : 0
-      : ((common.currentMedian - common.baselineMedian) /
-          common.baselineMedian) *
-        100;
+    paired && baseline.every((b) => Math.abs(b) >= absEpsilon)
+      ? median(current.map((c, i) => percentChange(baseline[i], c)))
+      : percentChange(common.baselineMedian, common.currentMedian);
   // A percentage is meaningless when the baseline sits at the measurement
   // noise floor (drift/lag residue, zeroed memory metrics), so the report
   // shows "—" instead of a fabricated number like "-6.6%." The classification
   // itself still uses `rawDelta` so a real 0 → large jump keeps regressing.
   const pctNull = Math.abs(common.baselineMedian) < absEpsilon;
 
-  const enoughData = baseline.length >= MIN_RUNS && current.length >= MIN_RUNS;
+  const needed = paired ? MIN_PAIRS : MIN_RUNS;
+  const enoughData = baseline.length >= needed && current.length >= needed;
 
   if (!enoughData) {
     return {
@@ -474,7 +485,7 @@ export function classifyChange(
       effectZ: null,
       confidenceInterval: null,
       stabilityTier: stability,
-      details: `${baseline.length}/${MIN_RUNS} baseline and ${current.length}/${MIN_RUNS} current valid runs; no verdict (needs ${MIN_RUNS}+ each)`,
+      details: `${baseline.length}/${needed} baseline and ${current.length}/${needed} current valid runs; no verdict (needs ${needed}+ each)`,
     };
   }
 
@@ -492,14 +503,20 @@ export function classifyChange(
       effectZ: null,
       confidenceInterval: null,
       stabilityTier: stability,
-      details: `median shift |delta|=${absDelta} below noise epsilon=${absEpsilon}; percentage set to null`,
+      details: `median shift |delta|=${absDelta} below noise floor epsilon=${absEpsilon}; percentage set to null`,
     };
   }
 
-  const pValue = mannWhitneyU(baseline, current);
-  const effectSize = Math.abs(cliffsDelta(baseline, current));
+  const pair = paired ? signedRankTest(baseline, current) : null;
+  const pValue = pair ? pair.pValue : mannWhitneyU(baseline, current);
+  const effectSize = Math.abs(pair ? pair.effect : cliffsDelta(baseline, current));
   const confidenceInterval = bootstrapCI(current, 1000, 0.95);
-  const z = effectZ(baseline, current);
+  const diffSd = paired ? stdDev(current.map((c, i) => c - baseline[i])) : 0;
+  const z = !paired
+    ? effectZ(baseline, current)
+    : diffSd === 0
+      ? Infinity
+      : Math.abs(absDelta) / diffSd;
   const significant =
     pValue < P_VALUE_THRESHOLD && effectSize >= EFFECT_SIZE_THRESHOLD;
   const failPct = thresholds.fail;
@@ -508,14 +525,27 @@ export function classifyChange(
   let status: ChangeStatus;
   let details: string;
 
-  if (absDelta >= 0) {
-    // Slower or unchanged — reuse the existing regression contract verbatim.
-    if (rawDelta >= failPct && significant) {
+  if (
+    thresholds.minAbsDelta !== undefined &&
+    Math.abs(absDelta) < thresholds.minAbsDelta
+  ) {
+    status = "pass";
+    details = `|delta|=${Math.abs(absDelta).toFixed(1)} is below the ${thresholds.minAbsDelta} floor for this metric`;
+  } else if (absDelta >= 0) {
+    const big = rawDelta >= failPct;
+    const stats = `p=${pValue.toFixed(4)}, d=${effectSize.toFixed(2)}`;
+    if (big && significant) {
       status = "regression";
-      details = `delta=${rawDelta.toFixed(1)}% >= fail ${failPct}%, p=${pValue.toFixed(4)}, d=${effectSize.toFixed(2)} (significant)`;
-    } else if (rawDelta >= warnPct) {
+      details = `delta=${rawDelta.toFixed(1)}% >= fail ${failPct}%, ${stats} (significant)`;
+    } else if (big) {
       status = "warning";
-      details = `delta=${rawDelta.toFixed(1)}% >= warning ${warnPct}% (p=${pValue.toFixed(4)}, d=${effectSize.toFixed(2)})`;
+      details = `delta=${rawDelta.toFixed(1)}% >= fail ${failPct}% but not significant (${stats})`;
+    } else if (rawDelta >= warnPct && significant) {
+      status = "warning";
+      details = `delta=${rawDelta.toFixed(1)}% >= warning ${warnPct}% (${stats})`;
+    } else if (rawDelta >= warnPct) {
+      status = "likely-noise";
+      details = `delta=${rawDelta.toFixed(1)}% >= warning ${warnPct}% but not significant (${stats})`;
     } else {
       status = "pass";
       details = `delta=${rawDelta.toFixed(1)}% within thresholds`;
@@ -587,7 +617,13 @@ export function classifyChange(
     details,
   };
 
-  if (thresholds.maxStatus === "warning" && status === "regression") {
+  const severe =
+    thresholds.severe !== undefined && !pctNull && rawDelta >= thresholds.severe;
+  if (
+    thresholds.maxStatus === "warning" &&
+    status === "regression" &&
+    !severe
+  ) {
     return {
       ...base,
       status: "warning",

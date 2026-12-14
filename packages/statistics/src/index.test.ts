@@ -12,6 +12,8 @@ import {
   coefficientOfVariation,
   stabilityTier,
   classifyExact,
+  signedRankTest,
+  MIN_PAIRS,
 } from "./index";
 
 describe("median", () => {
@@ -451,5 +453,73 @@ describe("classifyExact", () => {
       classifyExact([0.5, 0.5], [0.5 + 1e-7, 0.5 + 1e-7], 1e-6).changed,
     ).toBe(false);
     expect(classifyExact([0.5, 0.5], [0.51, 0.51], 1e-6).changed).toBe(true);
+  });
+});
+
+describe("exact Mann-Whitney", () => {
+  it("gives the exact p for complete separation at n=5 (2/252)", () => {
+    expect(mannWhitneyU([1, 2, 3, 4, 5], [6, 7, 8, 9, 10])).toBeCloseTo(2 / 252, 10);
+  });
+
+  it("handles heavily tied samples exactly", () => {
+    expect(mannWhitneyU([1, 1, 1, 1, 1], [2, 2, 2, 2, 2])).toBeCloseTo(2 / 252, 10);
+    expect(mannWhitneyU([1, 1, 1, 1, 1], [1, 1, 1, 1, 1])).toBe(1);
+  });
+
+  it("is deterministic, including the bootstrap interval", () => {
+    const data = [3, 1, 4, 1, 5, 9, 2, 6];
+    expect(bootstrapCI(data)).toEqual(bootstrapCI(data));
+  });
+});
+
+describe("paired comparison", () => {
+  const thresholds = { warning: 10, fail: 25 };
+  // The host halves its speed midway through, as measured on the audit machine.
+  const drift = [13000, 13100, 13050, 36000, 35000, 36500, 34400];
+
+  it("needs 6 pairs, because 5 cannot reach p < 0.05", () => {
+    expect(MIN_PAIRS).toBe(6);
+    expect(signedRankTest([1, 1, 1, 1, 1], [2, 2, 2, 2, 2]).pValue).toBeCloseTo(0.0625, 10);
+    expect(signedRankTest([1, 1, 1, 1, 1, 1], [2, 2, 2, 2, 2, 2]).pValue).toBeCloseTo(0.03125, 10);
+  });
+
+  it("finds a 30% slowdown that host drift hides from an unpaired test", () => {
+    const slower = drift.map((v) => v * 1.3);
+    expect(classifyChange(drift, slower, thresholds).status).not.toBe("regression");
+    const paired = classifyChange(drift, slower, thresholds, { paired: true });
+    expect(paired.status).toBe("regression");
+    expect(paired.deltaPercent).toBeCloseTo(30, 5);
+  });
+
+  it("stays quiet when identical code is measured on a drifting host", () => {
+    const jitter = [1.02, 0.97, 1.01, 0.99, 1.03, 0.98, 1.0];
+    const again = drift.map((v, i) => v * jitter[i]);
+    expect(classifyChange(drift, again, thresholds, { paired: true }).status).toBe("pass");
+  });
+});
+
+describe("floors, significance and severe changes", () => {
+  const thresholds = { warning: 10, fail: 25 };
+  const of = (v: number) => [v, v, v, v, v];
+
+  it("ignores changes below the absolute floor", () => {
+    const r = classifyChange(of(40), of(61), { ...thresholds, minAbsDelta: 50 });
+    expect(r.status).toBe("pass");
+  });
+
+  it("does not warn on an insignificant shift", () => {
+    const r = classifyChange([100, 90, 130, 95, 140], [112, 88, 135, 99, 141], thresholds);
+    expect(r.pValue).toBeGreaterThan(0.05);
+    expect(["pass", "likely-noise"]).toContain(r.status);
+  });
+
+  it("lets a 3x slowdown through a warning cap, but not a 2x one", () => {
+    const capped = { ...thresholds, maxStatus: "warning" as const, severe: 200 };
+    expect(classifyChange(of(100), of(300), capped).status).toBe("regression");
+    expect(classifyChange(of(100), of(200), capped).status).toBe("warning");
+  });
+
+  it("reads growth from a negative baseline as an increase", () => {
+    expect(classifyChange(of(-1000), of(5_000_000), thresholds).status).toBe("regression");
   });
 });

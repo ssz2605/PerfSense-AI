@@ -2,7 +2,8 @@ import path from 'path';
 import fs from 'fs';
 import type { PageResult, BaselineData, BaselineMetricStatsV2, StabilityTier } from '@perfsense/core';
 import { median, percentile, mean, stdDev, mad, coefficientOfVariation, stabilityTier } from '@perfsense/statistics';
-import { isKnownFixture, isMetricApproved } from '@perfsense/benchmark-matrix';
+import { isKnownFixture, isMetricApproved, configureMatrix } from '@perfsense/benchmark-matrix';
+import { loadConfig } from './report';
 import { computeEnvironmentFingerprint, resolveBaselineHarness } from './env';
 import { findRequiredFailures } from './requiredMetrics';
 import { runValidate } from './validate';
@@ -10,7 +11,7 @@ import { runValidate } from './validate';
 function printUsage(): void {
   console.log(
     'Usage:\n' +
-    '  perfsense baseline save --from <results.json> --out <baseline.json> [--commit <sha>] [--warmup <n>]\n' +
+    '  perfsense baseline save --from <results.json> --out <baseline.json> [--commit <sha>] [--warmup <n>] [--config <file>]\n' +
     '  perfsense baseline load --file <baseline.json>\n' +
       '  perfsense baseline validate --baseline <file> [--previous <file>] [--config <file>] [--format json]\n'
   );
@@ -40,7 +41,7 @@ function tierOf(cv: number): StabilityTier {
   return 'extreme';
 }
 
-function computeStats(values: number[]): BaselineMetricStatsV2 {
+export function computeStats(values: number[]): BaselineMetricStatsV2 {
   const n = values.length;
   const m = mean(values);
   const sd = stdDev(values);
@@ -78,6 +79,7 @@ export function save(argv: string[]): void {
   let outFile = 'baseline.json';
   let commitSHA: string | undefined;
   let warmup = 0;
+  let configPath: string | undefined;
 
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--from' && i + 1 < argv.length) {
@@ -86,6 +88,8 @@ export function save(argv: string[]): void {
       outFile = argv[++i];
     } else if (argv[i] === '--commit' && i + 1 < argv.length) {
       commitSHA = argv[++i];
+    } else if (argv[i] === '--config' && i + 1 < argv.length) {
+      configPath = argv[++i];
     } else if (argv[i] === '--warmup' && i + 1 < argv.length) {
       warmup = parseInt(argv[++i], 10) || 0;
     }
@@ -96,6 +100,8 @@ export function save(argv: string[]): void {
     console.error(`Error: results file not found: ${resultsPath}`);
     process.exit(1);
   }
+
+  configureMatrix(loadConfig(configPath) as Parameters<typeof configureMatrix>[0]);
 
   const results: PageResult[] = JSON.parse(fs.readFileSync(resultsPath, 'utf-8'));
   const runsCount = results.length > 0 ? results[0].runs.length : 0;

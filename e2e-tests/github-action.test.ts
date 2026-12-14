@@ -8,6 +8,8 @@ const rootDir = path.resolve(__dirname, "..");
 const examplesDir = path.join(rootDir, "examples", "music-blocks");
 
 describe("GitHub Action E2E", () => {
+  // A comparison is only certified when both sides record the same revision.
+  process.env.PERFSENSE_REF = "e2e";
   it("simulates full CI pipeline: benchmark → check → report", () => {
     const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "perfsense-e2e-"));
     try {
@@ -18,7 +20,7 @@ describe("GitHub Action E2E", () => {
       // Create config with correct relative paths (use fewer runs for speed)
       const config = {
         pages: ["pages/fast-project.html"],
-        runs: 3,
+        runs: 5,
         port: 8934,
         thresholds: {
           playbackLatency: { warning: 20, fail: 50 },
@@ -36,7 +38,6 @@ describe("GitHub Action E2E", () => {
           "lcp",
           "playbackLatency",
           "audioDrift",
-          "stageUpdateTime",
           "blockThroughput",
           "projectLoadTime",
         ],
@@ -83,14 +84,13 @@ describe("GitHub Action E2E", () => {
       );
 
       // Assert output contains PR comment structure.
-      // The synthetic e2e page is not part of the approved Music Blocks
-      // Benchmark Matrix, so the contract-filtered report renders the summary
-      // sections without leaking its raw metrics.
+      // The synthetic page is not a Music Blocks page, so every configured
+      // metric is compared and shown.
       expect(reportOutput).toContain("PerfSense Performance Report");
       expect(reportOutput).toContain("Fixture summary");
+      expect(reportOutput).toContain("fast-project.html");
       expect(reportOutput).toContain("🟢 No significant regression");
-      expect(reportOutput).toContain("No benchmark results match the approved Benchmark Matrix.");
-      expect(reportOutput).toContain("No regressions or meaningful changes detected.");
+      expect(reportOutput).not.toContain("No benchmark results match");
       expect(reportOutput).toContain("Artifacts");
 
       // Step 5: Test cache command
@@ -140,6 +140,7 @@ describe("GitHub Action E2E", () => {
         pages: ["pages/Frere-Jacques.html"],
         runs: 3,
         port: 8935,
+        matrix: "musicblocks",
         scenario: "playToCompletion",
         metrics: [
           "ttfb",
@@ -277,6 +278,7 @@ describe("GitHub Action E2E", () => {
         pages: ["pages/musical-tree.html"],
         runs: 2,
         port: 8937,
+        matrix: "musicblocks",
         scenarios: {
           "musical-tree.html": [
             "openProject",
@@ -366,6 +368,7 @@ describe("GitHub Action E2E", () => {
         pages: ["pages/crabcanon-plot.html"],
         runs: 2,
         port: 8938,
+        matrix: "musicblocks",
         scenario: "playToCompletion",
         metrics: [
           "stageUpdateTime",
@@ -379,10 +382,13 @@ describe("GitHub Action E2E", () => {
       const configPath = path.join(workDir, "perfsense.config.json");
       fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
 
-      execSync(
-        `node "${path.join(rootDir, "packages", "cli", "dist", "index.js")}" benchmark --config "${configPath}" --out "${path.join(workDir, "results.json")}"`,
-        { cwd: workDir, stdio: "pipe", timeout: 60000 },
-      );
+      // Nothing on this page can be measured, which is a non-success exit.
+      expect(() =>
+        execSync(
+          `node "${path.join(rootDir, "packages", "cli", "dist", "index.js")}" benchmark --config "${configPath}" --out "${path.join(workDir, "results.json")}"`,
+          { cwd: workDir, stdio: "pipe", timeout: 60000 },
+        ),
+      ).toThrow(/No measurements/);
 
       const results = JSON.parse(
         fs.readFileSync(path.join(workDir, "results.json"), "utf-8"),

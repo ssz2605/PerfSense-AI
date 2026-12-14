@@ -1,4 +1,4 @@
-import { execSync } from 'child_process';
+import { execFileSync } from 'child_process';
 import path from 'path';
 
 export interface BlameResult {
@@ -18,8 +18,10 @@ export function gitBlame(
 ): BlameResult | null {
   const cwd = repoDir || process.cwd();
   try {
-    const porcelain = execSync(
-      `git blame -L ${lineNumber},${lineNumber} --porcelain "${filePath}"`,
+    // No shell: file names come from the diff under review.
+    const porcelain = execFileSync(
+      'git',
+      ['blame', '-L', `${lineNumber},${lineNumber}`, '--porcelain', '--', filePath],
       { cwd, encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'] },
     );
     return parsePorcelain(porcelain, lineNumber);

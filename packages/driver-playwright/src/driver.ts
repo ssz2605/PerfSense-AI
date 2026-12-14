@@ -1,5 +1,4 @@
-import http from "http";
-import fs from "fs";
+import type http from "http";
 import path from "path";
 import { chromium } from "playwright";
 import type { Browser, Page } from "playwright";
@@ -11,6 +10,7 @@ import type {
 } from "@perfsense/core";
 import { runScenario, isScenario, Scenario, callWithArg } from "./scenarios";
 import type { ScenarioName } from "./scenarios";
+import { startStaticServer } from "./server";
 import { isMetricApproved } from "@perfsense/benchmark-matrix";
 
 export function isUrl(value: string): boolean {
@@ -156,6 +156,20 @@ export async function withOpenProjectGuard(
   }
 }
 
+/** One page to measure: the name results are filed under, and where it is served. */
+export interface PageTarget {
+  name: string;
+  url: string;
+}
+
+/** Fixed CPU work, timed. A change in it between runs means the host changed. */
+const HOST_PROBE = `(() => {
+  const t = performance.now();
+  let x = 0;
+  for (let i = 0; i < 3e7; i++) x = (x + i) | 0;
+  return x === 0.5 ? 0 : performance.now() - t;
+})()`;
+
 export class BenchmarkDriver {
   private config: BenchmarkConfig;
 
@@ -163,142 +177,73 @@ export class BenchmarkDriver {
     this.config = config;
   }
 
-  private startServer(pagesDir: string): Promise<http.Server> {
-    const server = http.createServer((req, res) => {
-      const filePath = path.join(
-        pagesDir,
-        req.url === "/" ? "index.html" : (req.url ?? ""),
-      );
-      fs.readFile(filePath, (err, data) => {
-        if (err) {
-          res.writeHead(404);
-          res.end("Not found");
-          return;
-        }
-        res.writeHead(200, { "Content-Type": "text/html" });
-        res.end(data);
-      });
-    });
-    return new Promise((resolve) => {
-      server.listen(this.config.port, () => resolve(server));
-    });
-  }
-
-  async run(plugins: MetricPlugin[]): Promise<PageResult[]> {
-    const { pages, runs, settleMs, port } = this.config;
-    const results: PageResult[] = [];
-
-    const pagesDir = process.cwd();
-    const hasLocalPages = pages.some((p) => !isUrl(p));
-    const server = hasLocalPages ? await this.startServer(pagesDir) : null;
+  private launch(): Promise<Browser> {
     // Headless Chromium blocks AudioContext autoplay by default, which stalls
-    // Tone.js scheduling — and therefore the transport seam (latency / drift)
-    // and real playback itself. Lift the gesture requirement so scheduled
-    // notes actually fire on benchmarked pages.
-    //
-    // --expose-gc exposes window.gc() so the memory probes can force a
-    // collection before each heap read. --enable-precise-memory-info is the
-    // OTHER half and is just as required: without it `performance.memory` is
-    // served from a coarse cache that Chromium only refreshes every ~20
-    // minutes, so usedJSHeapSize returns the SAME quantised number on every
-    // read and every heap delta is exactly 0. Measured on this driver:
-    //   --js-flags=--expose-gc only            -> 10.00MB before, 10.00MB
-    //                                               after allocating 320MB
-    //                                               (delta 0.00MB)
-    //   + --enable-precise-memory-info          -> 0.54MB before, 320.63MB
-    //                                               after (delta 320.09MB)
-    // So --expose-gc alone left memoryDelta / retainedHeap / heapAfterBoot
-    // structurally incapable of reporting a non-zero value. Both flags ship.
-    const browser: Browser = await chromium.launch({
+    // Tone.js scheduling. --expose-gc and --enable-precise-memory-info are both
+    // required for heap reads: without the second, usedJSHeapSize is served from
+    // a coarse cache and every heap delta reads exactly 0.
+    return chromium.launch({
       args: [
         "--autoplay-policy=no-user-gesture-required",
         "--js-flags=--expose-gc",
         "--enable-precise-memory-info",
+        "--disable-background-timer-throttling",
+        "--disable-renderer-backgrounding",
+        "--disable-backgrounding-occluded-windows",
       ],
     });
+  }
 
+  private pluginsFor(pageName: string, plugins: MetricPlugin[]): MetricPlugin[] {
+    const approved = plugins.filter((p) => isMetricApproved(pageName, p.name));
+    const skipped = plugins.filter((p) => !approved.includes(p)).map((p) => p.name);
+    if (skipped.length > 0) {
+      console.log(
+        `    ${pageName}: skipping metrics not in Benchmark Matrix: ${skipped.join(", ")}`,
+      );
+    }
+    return approved;
+  }
+
+  /** One run in a fresh context. A failure is returned, never thrown. */
+  private async measure(
+    browser: Browser,
+    target: PageTarget,
+    plugins: MetricPlugin[],
+    index: number,
+  ): Promise<BenchmarkRun> {
+    const pageName = target.name;
+    const url = target.url;
+    const settleMs = this.config.settleMs;
+    const runTimeout = resolveRunTimeout(this.config, pageName);
+    const pagePhases: ScenarioName[] = stagePhases(
+      this.config.scenarios ? this.config.scenarios[pageName] : undefined,
+      this.config.scenario,
+    );
+    const context = await browser.newContext();
+    let hostProbeMs: number | undefined;
     try {
-      for (const pageInput of pages) {
-        const pageName = isUrl(pageInput)
-          ? pageNameFromUrl(pageInput)
-          : path.basename(pageInput);
-        const url = isUrl(pageInput)
-          ? pageInput
-          : `http://localhost:${port}/${pageName}`;
-        const pageRuns: BenchmarkRun[] = [];
+      const work = (async () => {
+        const page: Page = await context.newPage();
+        const runStartT0 = Date.now();
+        page.on("pageerror", (e) => {
+          console.warn(`    [pageerror] ${(e as Error).message.slice(0, 200)}`);
+        });
+        page.on("console", (m) => {
+          if (m.type() === "error") {
+            console.warn(`    [console.error] ${m.text().slice(0, 200)}`);
+          }
+        });
+        const probed = await page.evaluate(HOST_PROBE);
+        if (typeof probed === "number") hostProbeMs = Math.round(probed);
 
-        // The Benchmark Matrix is the source of truth for which metrics may be
-        // collected per fixture. Unauthorized combinations are rejected HERE at
-        // the data boundary, so they never reach the raw results, the baseline,
-        // or the report.
-        const approvedPlugins = plugins.filter((p) =>
-          isMetricApproved(pageName, p.name),
-        );
-        const skippedPluginNames = plugins
-          .filter((p) => !isMetricApproved(pageName, p.name))
-          .map((p) => p.name);
-        if (skippedPluginNames.length > 0) {
-          console.log(
-            `    ${pageName}: skipping metrics not in Benchmark Matrix: ${skippedPluginNames.join(", ")}`,
-          );
+        for (const plugin of plugins) {
+          await plugin.setupPage(page);
         }
-
-        // Ordered interaction phases for this page: the config's per-page map
-        // wins when present, otherwise the single global scenario.
-        const pagePhases: ScenarioName[] = stagePhases(
-          this.config.scenarios ? this.config.scenarios[pageName] : undefined,
-          this.config.scenario,
-        );
-
-        // A page may need more wall clock than the global budget allows; see
-        // `runTimeouts` on BenchmarkConfig.
-        const runTimeout = resolveRunTimeout(this.config, pageName);
-        const override = this.config.runTimeouts?.[pageName];
-        if (override !== undefined) {
-          console.log(
-            `    per-page run timeout ${override}ms (global ${this.config.runTimeoutMs ?? RUN_TIMEOUT_MS}ms)`,
-          );
+        await page.goto(url, { waitUntil: "load" });
+        for (const plugin of plugins) {
+          if (plugin.setupPostNav) await plugin.setupPostNav(page);
         }
-
-        console.log(
-          `\nBenchmarking ${pageName} (${runs} runs)${pagePhases.length > 0 ? `, phases: ${pagePhases.join(" → ")}` : ""} ...`,
-        );
-
-        for (let i = 0; i < runs; i++) {
-          try {
-            await withTimeout(
-              (async () => {
-                const context = await browser.newContext();
-                const page: Page = await context.newPage();
-                const runStartT0 = Date.now();
-                page.on("pageerror", (e) => {
-                  console.warn(
-                    `    [pageerror] ${(e as Error).message.slice(0, 200)}`,
-                  );
-                });
-                page.on("console", (m) => {
-                  if (m.type() === "error") {
-                    console.warn(
-                      `    [console.error] ${m.text().slice(0, 200)}`,
-                    );
-                  }
-                });
-
-                for (const plugin of approvedPlugins) {
-                  await plugin.setupPage(page);
-                }
-
-                await page.goto(url, { waitUntil: "load" });
-                console.log(`    goto done at +${Date.now() - runStartT0}ms`);
-
-                for (const plugin of approvedPlugins) {
-                  if (plugin.setupPostNav) {
-                    await plugin.setupPostNav(page);
-                  }
-                }
-                console.log(
-                  `    setupPostNav done at +${Date.now() - runStartT0}ms`,
-                );
 
                 const fixtureAbs = this.config.fixtures
                   ? this.config.fixtures[pageName]
@@ -373,13 +318,17 @@ export class BenchmarkDriver {
                         // projectLoadTime -- a second wait would inflate that
                         // number by its own duration.
                       } else {
-                        console.warn(
-                          "  [openProject] app never became init-complete; skipping file drop",
+                        fail();
+                        throw new Error(
+                          "[openProject] app never became init-complete, so the fixture was not opened",
                         );
                       }
                       },
-                      (message) =>
-                        console.warn(`  [openProject] no file input (${message})`),
+                      (message) => {
+                        // The fixture IS the workload. Measuring whatever else
+                        // is on screen would report numbers for the wrong thing.
+                        throw new Error(`[openProject] no file input (${message})`);
+                      },
                     );
                   }
                   try {
@@ -397,56 +346,121 @@ export class BenchmarkDriver {
                       `    ${phase} done in ${Date.now() - phaseStart}ms`,
                     );
                   } catch (e) {
-                    console.warn(
-                      `  [${phase}] scenario failed (${(e as Error).message})`,
+                    // A later phase would run against whatever state the failed
+                    // one left behind, so the whole run is discarded.
+                    throw new Error(
+                      `[${phase}] scenario failed (${(e as Error).message})`,
                     );
                   }
                 }
 
                 await page.waitForTimeout(settleMs);
 
-                const runMetrics: Record<string, number | null> = {};
-
-                for (const plugin of approvedPlugins) {
-                  const metricValue = await plugin.extractMetric(page);
-                  runMetrics[plugin.name] = metricValue.value;
-                }
-
-                await context.close();
-                return runMetrics;
-              })(),
-              runTimeout,
-            ).then((runMetrics) => {
-              pageRuns.push({ run: i + 1, metrics: runMetrics });
-
-              const line =
-                `  run ${i + 1}/${runs} -> ` +
-                approvedPlugins
-                  .map((p) => {
-                    const v = runMetrics[p.name];
-                    const unit =
-                      p.meta.unit === "blocks/s" ? "blk/s" : p.meta.unit;
-                    return `${p.name}: ${v !== null && v !== undefined ? v.toFixed(1) : "null"}${unit}`;
-                  })
-                  .join(", ");
-              console.log(line);
-            });
-          } catch (e) {
-            console.warn(
-              `  run ${i + 1}/${runs} skipped: ${(e as Error).message}`,
-            );
-          }
+        const metrics: Record<string, number | null> = {};
+        for (const plugin of plugins) {
+          metrics[plugin.name] = (await plugin.extractMetric(page)).value;
         }
+        const errors = (await page.evaluate(
+          "(window.__perfsense && window.__perfsense.errors) || []",
+        )) as unknown;
+        return {
+          metrics,
+          error: Array.isArray(errors) && errors.length > 0 ? errors.join("; ") : undefined,
+        };
+      })();
+      // Closing the context on timeout rejects whatever was still in flight.
+      work.catch(() => undefined);
+      const { metrics, error } = await withTimeout(work, runTimeout);
+      return { run: index, metrics, hostProbeMs, ...(error ? { error } : {}) };
+    } catch (e) {
+      return { run: index, metrics: {}, hostProbeMs, error: (e as Error).message };
+    } finally {
+      await context.close().catch(() => undefined);
+    }
+  }
 
-        results.push({ page: pageName, runs: pageRuns });
+  private describeRun(run: BenchmarkRun, plugins: MetricPlugin[]): string {
+    if (run.error && Object.keys(run.metrics).length === 0) return `failed: ${run.error}`;
+    const values = plugins
+      .map((p) => {
+        const v = run.metrics[p.name];
+        const unit = p.meta.unit === "blocks/s" ? "blk/s" : p.meta.unit;
+        return `${p.name}: ${v !== null && v !== undefined ? v.toFixed(1) : "null"}${unit}`;
+      })
+      .join(", ");
+    return run.error ? `${values} (error: ${run.error})` : values;
+  }
+
+  async run(plugins: MetricPlugin[]): Promise<PageResult[]> {
+    const { pages, runs, port } = this.config;
+    const warmup = this.config.warmup ?? 0;
+    const hasLocalPages = pages.some((p) => !isUrl(p));
+    let server: http.Server | null = null;
+    if (hasLocalPages) server = await startStaticServer(process.cwd(), port);
+    const browser = await this.launch();
+    const results: PageResult[] = [];
+    try {
+      for (const input of pages) {
+        const name = isUrl(input) ? pageNameFromUrl(input) : path.basename(input);
+        const url = isUrl(input)
+          ? input
+          : `http://127.0.0.1:${port}/${input.split(path.sep).join("/")}`;
+        const approved = this.pluginsFor(name, plugins);
+        console.log(`\nBenchmarking ${name} (${runs} runs) ...`);
+        const pageRuns: BenchmarkRun[] = [];
+        for (let i = -warmup; i < runs; i++) {
+          const run = await this.measure(browser, { name, url }, approved, i + 1);
+          if (i < 0) continue;
+          console.log(`  run ${i + 1}/${runs} -> ${this.describeRun(run, approved)}`);
+          pageRuns.push(run);
+        }
+        results.push({ page: name, runs: pageRuns });
       }
     } finally {
       await browser.close();
-      if (server) {
-        server.close();
-      }
+      server?.close();
     }
-
     return results;
+  }
+
+  /**
+   * Measures two builds back to back, alternating which goes first. base[i] and
+   * head[i] of the same page are run i of one pair, so host drift affects both.
+   */
+  async runInterleaved(
+    plugins: MetricPlugin[],
+    targets: Array<{ name: string; baseUrl: string; headUrl: string }>,
+  ): Promise<{ base: PageResult[]; head: PageResult[] }> {
+    const { runs } = this.config;
+    const warmup = this.config.warmup ?? 1;
+    const browser = await this.launch();
+    const base: PageResult[] = [];
+    const head: PageResult[] = [];
+    try {
+      for (const target of targets) {
+        const approved = this.pluginsFor(target.name, plugins);
+        console.log(`\nComparing ${target.name} (${runs} pairs, ${warmup} warm-up) ...`);
+        const baseRuns: BenchmarkRun[] = [];
+        const headRuns: BenchmarkRun[] = [];
+        const sides = [
+          { side: "base", url: target.baseUrl, out: baseRuns },
+          { side: "head", url: target.headUrl, out: headRuns },
+        ];
+        for (let i = -warmup; i < runs; i++) {
+          const order = Math.abs(i) % 2 === 0 ? sides : [sides[1], sides[0]];
+          for (const { side, url, out } of order) {
+            const run = await this.measure(browser, { name: target.name, url }, approved, i + 1);
+            if (i < 0) continue;
+            console.log(`  pair ${i + 1}/${runs} ${side} -> ${this.describeRun(run, approved)}`);
+            out.push(run);
+          }
+        }
+        base.push({ page: target.name, runs: baseRuns });
+        head.push({ page: target.name, runs: headRuns });
+      }
+    } finally {
+      await browser.close();
+    }
+    return { base, head };
   }
 }

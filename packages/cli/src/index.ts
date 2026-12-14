@@ -4,12 +4,14 @@ import { run as baseline } from './commands/baseline';
 import { run as check } from './commands/check';
 import { run as report } from './commands/report';
 import { run as cache } from './commands/cache';
+import { run as compare, USAGE as COMPARE_USAGE } from './commands/compare';
 
 const args = process.argv.slice(2);
 
 function printUsage(): void {
   console.log(
     'Usage:\n' +
+    COMPARE_USAGE + '\n' +
     '  perfsense benchmark --pages <files> --runs <n> [--out <file>] [--config <config.json>] [--metrics <list>]\n' +
     '  perfsense baseline save --from <results.json> --out <baseline.json>\n' +
     '  perfsense baseline load --file <baseline.json>\n' +
@@ -27,7 +29,14 @@ if (args.length === 0 || args[0] === '--help' || args[0] === '-h') {
 const command = args[0];
 const rest = args.slice(1);
 
-if (command === 'benchmark') {
+if (command === 'compare') {
+  compare(rest).then((code) => {
+    process.exitCode = code;
+  }).catch((err: Error) => {
+    console.error('Compare failed:', err.message);
+    process.exit(2);
+  });
+} else if (command === 'benchmark') {
   benchmark(rest).catch((err: Error) => {
     console.error('Benchmark failed:', err.message);
     process.exit(1);
@@ -37,14 +46,14 @@ if (command === 'benchmark') {
 } else if (command === 'check') {
   check(rest).catch((err: Error) => {
     console.error('Check failed:', err.message);
-    process.exit(1);
+    process.exit(2);
   });
 } else if (command === 'report') {
-  report(rest).then((failed) => {
-    if (failed) process.exitCode = 1;
+  report(rest).then((code) => {
+    process.exitCode = code;
   }).catch((err: Error) => {
     console.error('Report failed:', err.message);
-    process.exit(1);
+    process.exit(2);
   });
 } else if (command === 'cache') {
   cache(rest).catch((err: Error) => {

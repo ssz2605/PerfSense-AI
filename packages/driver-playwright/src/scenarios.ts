@@ -1,4 +1,5 @@
 import type { Page } from "playwright";
+import { TRANSPORT_COLLECTOR } from "@perfsense/metrics-musicblocks";
 import { LOGICAL_DEPTH_HELPER_SRC } from "./logicalDepth";
 
 /**
@@ -195,6 +196,27 @@ const saveExportSnippet = `
   // every 100ms would distort the very timings this phase is measuring. Peak
   // detection does not need one -- --enable-precise-memory-info keeps
   // usedJSHeapSize live between collections.
+  const settledHeap = async () => {
+    if (typeof performance.memory === 'undefined' || typeof window.gc !== 'function') return null;
+    for (let i = 0; i < 3; i++) {
+      window.gc();
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    return performance.memory.usedJSHeapSize;
+  };
+  // An export that throws finishes early. Recording its duration would read as a
+  // speed-up, so the value stays null and the run reports the failure.
+  const timed = async (name, fn) => {
+    const t0 = performance.now();
+    try {
+      await fn();
+    } catch (e) {
+      (ps.errors = ps.errors || []).push(name + ': ' + String((e && e.message) || e));
+      return null;
+    }
+    return performance.now() - t0;
+  };
+  const heapBefore = await settledHeap();
   let peak = 0;
   let sampling = true;
   const sampler = setInterval(() => {
@@ -206,9 +228,7 @@ const saveExportSnippet = `
     if (typeof ps.saveTime !== 'number') {
       const hasUiSave = mb.ui && typeof mb.ui.save === 'function';
       if (hasUiSave) {
-        const t0 = performance.now();
-        try { await mb.ui.save(); } catch (e) { void e; }
-        ps.saveTime = performance.now() - t0;
+        ps.saveTime = await timed('save', () => mb.ui.save());
       } else {
         clickById(['saveTop', 'save', 'saveTopSave']);
         ps.saveTime = null;
@@ -217,9 +237,7 @@ const saveExportSnippet = `
     if (typeof ps.exportMIDITime !== 'number') {
       const hasUiExport = mb.ui && typeof mb.ui.exportMIDI === 'function';
       if (hasUiExport) {
-        const t0 = performance.now();
-        try { await mb.ui.exportMIDI(); } catch (e) { void e; }
-        ps.exportMIDITime = performance.now() - t0;
+        ps.exportMIDITime = await timed('exportMIDI', () => mb.ui.exportMIDI());
       } else {
         clickById(['exportMIDI', 'export', 'export-midi']);
         ps.exportMIDITime = null;
@@ -228,9 +246,7 @@ const saveExportSnippet = `
     if (typeof ps.saveAsLilypondTime !== 'number') {
       const hasUiLilypond = mb.ui && typeof mb.ui.saveAsLilypond === 'function';
       if (hasUiLilypond) {
-        const t0 = performance.now();
-        try { await mb.ui.saveAsLilypond(); } catch (e) { void e; }
-        ps.saveAsLilypondTime = performance.now() - t0;
+        ps.saveAsLilypondTime = await timed('saveAsLilypond', () => mb.ui.saveAsLilypond());
       } else {
         clickById(['submitLilypond', 'saveLilypond']);
         ps.saveAsLilypondTime = null;
@@ -241,6 +257,17 @@ const saveExportSnippet = `
     clearInterval(sampler);
   }
   ps.peakHeapDuringExport = peak > 0 ? peak : null;
+  // Export twice more, untimed, then collect garbage: whatever is still held was
+  // retained by exporting, and a per-export leak shows up three times over.
+  const canExport = mb.ui && (typeof mb.ui.exportMIDI === 'function' || typeof mb.ui.saveAsLilypond === 'function');
+  if (canExport && heapBefore !== null) {
+    for (let i = 0; i < 2; i++) {
+      if (typeof mb.ui.exportMIDI === 'function') await timed('exportMIDI repeat', () => mb.ui.exportMIDI());
+      if (typeof mb.ui.saveAsLilypond === 'function') await timed('saveAsLilypond repeat', () => mb.ui.saveAsLilypond());
+    }
+    const heapAfter = await settledHeap();
+    ps.exportRetainedHeap = heapAfter === null ? null : heapAfter - heapBefore;
+  }
   void startMs; void timeoutMs;
   return {
     saveTime: ps.saveTime,
@@ -258,36 +285,8 @@ const playToCompletionSnippet = `
   const settleMs = __opt.settleMs || 1000;
   const mb = (window).__mb || {};
 
-  // --- install transport seam (idempotent) ---
-  if (!ps.transportLatched && mb.logo && mb.logo.synth && mb.logo.synth.transport &&
-      typeof mb.logo.synth.transport.schedule === 'function') {
-    const transport = mb.logo.synth.transport;
-    const origSchedule = transport.schedule.bind(transport);
-    ps.transportLatched = true;
-    ps.transport = { latencies: [], scheduledTx: [], firedAudio: [], onset: null, count: 0, pending: 0 };
-    transport.schedule = function (cb, time) {
-      const scheduleWall = performance.now();
-      const t = ps.transport;
-      t.pending = t.pending + 1;
-      return origSchedule(function (audioContextTime) {
-        const firedWall = performance.now();
-        t.pending = Math.max(0, t.pending - 1);
-        t.latencies.push(firedWall - scheduleWall);
-        t.scheduledTx.push(typeof time === 'number' ? time : null);
-        t.firedAudio.push(typeof audioContextTime === 'number' ? audioContextTime : null);
-        t.count = t.count + 1;
-        if (t.onset === null) t.onset = firedWall - scheduleWall;
-        if (typeof cb === 'function') cb(audioContextTime);
-      }, time);
-    };
-    if (typeof transport.cancel === 'function') {
-      const origCancel = transport.cancel.bind(transport);
-      transport.cancel = function () {
-        ps.transport.pending = 0;
-        return origCancel.apply(this, arguments);
-      };
-    }
-  }
+  // --- install transport seam (idempotent, shared with the metric plugins) ---
+  ${TRANSPORT_COLLECTOR}
 
   // --- install execution collector (idempotent) ---
   // The modern engine executes through runFromBlockNow, not deprecated queue

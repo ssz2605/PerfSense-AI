@@ -1,4 +1,4 @@
-import { TraceMap, originalPositionFor } from '@jridgewell/trace-mapping';
+import { TraceMap, originalPositionFor, LEAST_UPPER_BOUND } from '@jridgewell/trace-mapping';
 
 export interface SourceLocation {
   originalFile: string;
@@ -22,7 +22,13 @@ export function resolveSourceLocation(
     const fs = require('fs');
     const mapContent = JSON.parse(fs.readFileSync(mapPath, 'utf-8'));
     const tracer = new TraceMap(mapContent);
-    const original = originalPositionFor(tracer, { line: minifiedLine, column: 0 });
+    // Only a line number is known. Take the first mapping on that line: column 0
+    // itself is often unmapped (indentation).
+    const original = originalPositionFor(tracer, {
+      line: minifiedLine,
+      column: 0,
+      bias: LEAST_UPPER_BOUND,
+    });
     if (!original || !original.source) {
       return {
         originalFile: minifiedFile,

@@ -13,6 +13,10 @@ export interface MetricValue {
 export interface BenchmarkRun {
   run: number;
   metrics: Record<string, number | null>;
+  /** Why the run, or part of it, produced no measurement. */
+  error?: string;
+  /** Milliseconds a fixed CPU loop took before the run: how fast the host was. */
+  hostProbeMs?: number;
 }
 
 export interface PageResult {
@@ -25,6 +29,8 @@ export interface BenchmarkConfig {
   runs: number;
   settleMs: number;
   port: number;
+  /** Runs per page that are executed and discarded first. */
+  warmup?: number;
   /** Optional interaction scenario applied to every page (keyed by page name when `fixtures` is set). */
   scenario?: string;
   /** Ordered interaction phases per page name. Each phase runs in sequence inside
@@ -197,6 +203,8 @@ export interface ThresholdLevel {
    * whose probes are warn-only until their variance is characterized.
    */
   maxStatus?: "pass" | "warning";
+  /** Changes smaller than this, in the metric's unit, are not reported. */
+  minAbsDelta?: number;
 }
 
 /**

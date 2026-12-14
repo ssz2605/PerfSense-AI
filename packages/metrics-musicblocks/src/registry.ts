@@ -35,6 +35,7 @@ import { CanvasInkCoverage } from "./canvasInkCoverage";
 import { CanvasInkDrift } from "./canvasInkDrift";
 import { RetainedHeapSlope } from "./retainedHeapSlope";
 import { PeakHeapDuringExport } from "./peakHeapDuringExport";
+import { ExportRetainedHeap } from "./exportRetainedHeap";
 import { TransportEventCount } from "./transportEventCount";
 import { CacheSkippedCount } from "./cacheSkippedCount";
 import { ViewportCulledFraction } from "./viewportCulledFraction";
@@ -89,4 +90,5 @@ export const MUSICBLOCKS_PLUGIN_REGISTRY: Record<
   canvasinkdrift: CanvasInkDrift,
   retainedheapslope: RetainedHeapSlope,
   peakheapduringexport: PeakHeapDuringExport,
+  exportretainedheap: ExportRetainedHeap,
 };

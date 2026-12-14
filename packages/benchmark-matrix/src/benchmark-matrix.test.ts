@@ -14,6 +14,8 @@ import {
   formatMetricValue,
   formatDeltaPercent,
 } from "./index";
+import { configureMatrix, isMetricExact } from "./index";
+import { afterEach } from "vitest";
 
 describe("Benchmark Matrix contract", () => {
   it("uses explicit epsilon only for float fingerprints", () => {
@@ -58,6 +60,7 @@ describe("Benchmark Matrix contract", () => {
       "saveAsLilypondTime",
       "refreshCanvasCallCount",
       "peakHeapDuringExport",
+      "exportRetainedHeap",
       "maxDepth",
     ]);
     // transportEventRatio and synthsRetained are the two audio-family cells that
@@ -104,7 +107,7 @@ describe("Benchmark Matrix contract", () => {
     }
     expect(counts).toEqual({
       "index.html": 3,
-      "RainbowConnection.html": 7,
+      "RainbowConnection.html": 8,
       "Frere-Jacques.html": 6,
       "musical-tree.html": 4,
       "ascending-notes-color-spiral.html": 2,
@@ -112,12 +115,12 @@ describe("Benchmark Matrix contract", () => {
     });
     // 27 cells total: 39 before the 2026-10 cleanup, 25 after it, plus the two
     // Rainbow export timings restored for #7970 (only saveAsLilypondTime is
-    // still warn-only).
+    // still warn-only). exportRetainedHeap (memory retention) makes it 28.
     const total = BENCHMARK_MATRIX.reduce(
       (sum, c) => sum + c.metrics.length,
       0,
     );
-    expect(total).toBe(27);
+    expect(total).toBe(28);
     // bootstrapTotal survives: it is the one cell that measures the repo rather
     // than a single PR, and it is the fixture that proves the harness is honest.
     expect(isMetricApproved("index.html", "bootstrapTotal")).toBe(true);
@@ -467,5 +470,33 @@ describe("Benchmark Matrix contract", () => {
     // Near-zero / missing percentages render as an em dash, not a fabricated
     // number like "+0.0%".
     expect(formatDeltaPercent(null)).toBe("—");
+  });
+});
+
+describe("configureMatrix (projects other than Music Blocks)", () => {
+  afterEach(() => configureMatrix(null));
+
+  it("does not drop an external project's metrics, even on index.html", () => {
+    configureMatrix({ pages: ["http://127.0.0.1:3000/index.html"] });
+    expect(isKnownFixture("index.html")).toBe(true);
+    expect(isMetricApproved("index.html", "measure:render")).toBe(true);
+    expect(isMetricExact("index.html", "bootstrapTotal")).toBe(false);
+  });
+
+  it("keeps the Music Blocks contract for Music Blocks pages", () => {
+    configureMatrix({ pages: ["http://127.0.0.1:8787/index.html?mbPerf=1"] });
+    expect(isMetricApproved("index.html", "measure:render")).toBe(false);
+  });
+
+  it("accepts a project's own fingerprint contract", () => {
+    configureMatrix({
+      matrix: [{ fixture: "app.html", displayName: "App", metrics: ["count:rows"], exactMetrics: ["count:rows"] }],
+    });
+    expect(isMetricExact("app.html", "count:rows")).toBe(true);
+    expect(isKnownFixture("other.html")).toBe(true);
+  });
+
+  it("rejects a misspelt matrix name instead of silently accepting everything", () => {
+    expect(() => configureMatrix({ matrix: "musicblock" as never })).toThrow(/matrix/);
   });
 });

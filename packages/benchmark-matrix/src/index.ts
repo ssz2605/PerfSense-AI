@@ -104,13 +104,16 @@ export const BENCHMARK_MATRIX: FixtureContract[] = [
       "saveAsLilypondTime",
       "refreshCanvasCallCount",
       "peakHeapDuringExport",
+      "exportRetainedHeap",
       "maxDepth",
     ],
     unverified: [],
     // #7923 + #7970's witnesses, exact: the healthy build records
     // deterministic values for both, and reverting either PR moves its cell.
     exactMetrics: ["refreshCanvasCallCount", "maxDepth"],
-    requiredMetrics: ["refreshCanvasCallCount", "maxDepth"],
+    // exportRetainedHeap is required: peak heap cannot see memory that is kept
+    // after an export, and a missing reading must not read as "no leak".
+    requiredMetrics: ["refreshCanvasCallCount", "maxDepth", "exportRetainedHeap"],
     // The repaint count moves by one between identical loads (6114/6115), and
     // removing the guard moves it to 39634. 60 is about 1% of the healthy value.
     exactTolerance: { refreshCanvasCallCount: 60 },
@@ -302,6 +305,7 @@ const METRIC_UNITS: Record<string, string> = {
   bootstrapTotal: "ms",
   initTotal: "ms",
   heapAfterBoot: "MB",
+  exportRetainedHeap: "MB",
   projectLoadTime: "ms",
   saveTime: "ms",
   exportMIDITime: "ms",
@@ -338,17 +342,60 @@ const METRIC_UNITS: Record<string, string> = {
   peakHeapDuringExport: "B",
 };
 
+/** What a config file may say about which cells exist. */
+export interface MatrixConfig {
+  /**
+   * "musicblocks" for the built-in contract, "none" to accept every configured
+   * metric on every page, or your own list of fixture contracts.
+   */
+  matrix?: "musicblocks" | "none" | FixtureContract[];
+  pages?: string[];
+}
+
+let activeMatrix: FixtureContract[] = BENCHMARK_MATRIX;
+let acceptUnlisted = false;
+
+/**
+ * Selects the contract for this process. Without an explicit `matrix`, the
+ * built-in Music Blocks contract applies only to Music Blocks pages (the
+ * `mbPerf=1` seam). Any other project must not have its metrics dropped just
+ * because a page is called index.html.
+ */
+export function configureMatrix(config?: MatrixConfig | null): void {
+  const choice =
+    config?.matrix ??
+    (!config?.pages || config.pages.some((p) => /[?&]mbPerf=1\b/.test(p))
+      ? "musicblocks"
+      : "none");
+  if (choice !== "musicblocks" && choice !== "none" && !Array.isArray(choice)) {
+    throw new Error(
+      'config "matrix" must be "musicblocks", "none" or a list of fixture contracts',
+    );
+  }
+  activeMatrix = Array.isArray(choice)
+    ? choice.map((c) => ({ ...c, displayName: c.displayName ?? c.fixture }))
+    : choice === "musicblocks"
+      ? BENCHMARK_MATRIX
+      : [];
+  acceptUnlisted = choice !== "musicblocks";
+}
+
+/** The contracts currently in force. */
+export function getMatrix(): FixtureContract[] {
+  return activeMatrix;
+}
+
 /** Case-insensitive fixture lookup. */
 export function getFixtureContract(
   fixture: string,
 ): FixtureContract | undefined {
   const key = fixture.toLowerCase();
-  return BENCHMARK_MATRIX.find((c) => c.fixture.toLowerCase() === key);
+  return activeMatrix.find((c) => c.fixture.toLowerCase() === key);
 }
 
 /** True when the fixture is part of the approved Benchmark Matrix. */
 export function isKnownFixture(fixture: string): boolean {
-  return getFixtureContract(fixture) !== undefined;
+  return acceptUnlisted || getFixtureContract(fixture) !== undefined;
 }
 
 /** Metrics approved for a fixture (case-insensitive metric name match). */
@@ -360,7 +407,7 @@ export function getApprovedMetrics(fixture: string): string[] {
 /** True when the metric is part of the approved matrix for the fixture. */
 export function isMetricApproved(fixture: string, metric: string): boolean {
   const contract = getFixtureContract(fixture);
-  if (!contract) return false;
+  if (!contract) return acceptUnlisted;
   const key = metric.toLowerCase();
   return contract.metrics.some((m) => m.toLowerCase() === key);
 }
@@ -569,6 +616,31 @@ export function isMetricRequired(fixture: string, metric: string): boolean {
   if (!contract) return false;
   const key = metric.toLowerCase();
   return (contract.requiredMetrics ?? []).some((m) => m.toLowerCase() === key);
+}
+
+/**
+ * Smallest change worth reporting for a metric, in its own unit, unless the
+ * config sets `minAbsDelta`. Each is far below the regressions these cells
+ * exist to catch and above what identical code produces between runs.
+ */
+const NOISE_FLOORS: Record<string, number> = {
+  bootstrapTotal: 100,
+  initTotal: 20,
+  projectLoadTime: 200,
+  saveTime: 30,
+  exportMIDITime: 50,
+  saveAsLilypondTime: 50,
+  executionTime: 100,
+  callbackLatencyMean: 10,
+  callbackLatencyMax: 50,
+  voiceOnsetError: 20,
+  heapAfterBoot: 2 * 1024 * 1024,
+  peakHeapDuringExport: 8 * 1024 * 1024,
+  exportRetainedHeap: 1024 * 1024,
+};
+
+export function getNoiseFloor(metric: string): number | undefined {
+  return NOISE_FLOORS[metric];
 }
 
 /** Human-friendly fixture heading (falls back to the raw fixture key). */

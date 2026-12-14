@@ -13,13 +13,14 @@ import { computeScheduleLag } from "./scheduleLag";
 /**
  * Wraps the PR #7703 scheduler seam `logo.synth.transport.schedule()`.
  *
- * Every scheduled playback event records:
- *   - schedule() wall-clock time and the tone transport time requested
- *   - the callback wall-clock time and the audio-context time Tone fired
+ * Latency is how late a callback was dispatched, not how long the note waited.
+ * Tone dispatches a callback `lookAhead` before its transport time, so the
+ * moment it is due is (now + requested delay - lookAhead). A note asked to play
+ * in 500 ms is not 500 ms of latency; a main thread blocked for 200 ms is.
+ * voiceOnsetError is that same lateness for the first event of a run.
  *
- * From these, the migration's headline guarantees can be regressed directly:
- * callback latency (mean / max), cumulative synchronization drift, and
- * voice-onset error (latency of the first scheduled event after a run).
+ * This is the only copy: the playToCompletion scenario installs this snippet
+ * too, so whichever runs first, the bookkeeping is the same.
  */
 const TRANSPORT_COLLECTOR_SNIPPET = `
   (function () {
@@ -64,28 +65,57 @@ const TRANSPORT_COLLECTOR_SNIPPET = `
     if (typeof transport.schedule !== 'function') return;
     ps.transportLatched = true;
     ps.transport = { latencies: [], scheduledTx: [], firedAudio: [], onset: null, count: 0, pending: 0 };
+    const waiting = new Set();
+    const settle = function (key) {
+      waiting.delete(key);
+      ps.transport.pending = waiting.size;
+    };
+    const keys = new Map();
     const origSchedule = transport.schedule.bind(transport);
     transport.schedule = function (cb, time) {
       const scheduleWall = performance.now();
-      ps.transport.pending = ps.transport.pending + 1;
+      const now = transport.seconds;
+      const lookAheadMs =
+        typeof Tone !== 'undefined' && Tone.context && typeof Tone.context.lookAhead === 'number'
+          ? Tone.context.lookAhead * 1000
+          : 0;
+      const dueWall =
+        typeof time === 'number' && typeof now === 'number'
+          ? scheduleWall + Math.max(0, (time - now) * 1000 - lookAheadMs)
+          : null;
+      const key = {};
+      waiting.add(key);
+      ps.transport.pending = waiting.size;
       const id = origSchedule(function (audioContextTime) {
         const firedWall = performance.now();
         const t = ps.transport;
-        t.pending = Math.max(0, t.pending - 1);
-        t.latencies.push(firedWall - scheduleWall);
+        settle(key);
+        if (dueWall !== null) {
+          const late = Math.max(0, firedWall - dueWall);
+          t.latencies.push(late);
+          if (t.onset === null) t.onset = late;
+        }
         t.scheduledTx.push(typeof time === 'number' ? time : null);
         t.firedAudio.push(typeof audioContextTime === 'number' ? audioContextTime : null);
         t.count = t.count + 1;
-        if (t.onset === null) t.onset = firedWall - scheduleWall;
         if (typeof cb === 'function') cb(audioContextTime);
       }, time);
+      keys.set(id, key);
       return id;
     };
-    // This collector usually latches first, so the run-end wait depends on it to
-    // know that notes are still queued.
+    // Cancelled notes never fire. Without these the run-end wait would hold on
+    // for them until it timed out.
+    if (typeof transport.clear === 'function') {
+      const origClear = transport.clear.bind(transport);
+      transport.clear = function (id) {
+        if (keys.has(id)) settle(keys.get(id));
+        return origClear.apply(this, arguments);
+      };
+    }
     if (typeof transport.cancel === 'function') {
       const origCancel = transport.cancel.bind(transport);
       transport.cancel = function () {
+        waiting.clear();
         ps.transport.pending = 0;
         return origCancel.apply(this, arguments);
       };
@@ -434,6 +464,7 @@ export async function readPerfsense(
       exportMIDITime: null,
       saveAsLilypondTime: null,
       peakHeapDuringExport: null,
+      exportRetainedHeap: null,
       bootstrapTotal: null,
       initTotal: null,
       heapAfterBoot: null,
@@ -630,6 +661,8 @@ export async function readPerfsense(
     // Export peak heap (#7970's documented memory cost).
     if (typeof ps.peakHeapDuringExport === "number")
       out.peakHeapDuringExport = ps.peakHeapDuringExport;
+    if (typeof ps.exportRetainedHeap === "number")
+      out.exportRetainedHeap = ps.exportRetainedHeap;
     return out;
   }, scheduleLagHelper);
 }

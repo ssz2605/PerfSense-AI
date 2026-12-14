@@ -139,6 +139,7 @@ function buildCompleteCurrentResults(): PageResult[] {
           refreshCanvasCallCount: 11,
           peakHeapDuringExport: 27e6,
           maxDepth: 100,
+          exportRetainedHeap: 500000,
           stageUpdateTime: 8.5,
           stageUpdateMax: 20.1,
           cacheRebuildCount: 244,
@@ -683,14 +684,11 @@ describe("report required fingerprint cells", () => {
     };
     try {
       const report = await reportJson(baselineFile, currentFile);
-      // 4 fixtures - their required metrics (2 + 3 + 2 + 4 = 11). Frere's
-      // synthsRetained is required (it is the #7832 guard, healthy value 0);
-      // musical-tree's copy is not, because its baseline of 1 means cleanup
-      // never completed there and it could not detect a revert either way.
-      // No reference exists, therefore these are loud NO_BASELINE rows, never
-      // fabricated CHANGED findings.
+      // Every measured cell is listed, required or not, so nothing without a
+      // baseline vanishes from the report. No reference exists, therefore these
+      // are loud NO_BASELINE rows, never fabricated CHANGED findings.
       expect(report.check.summary.changed).toBe(0);
-      expect(report.check.summary.noBaseline).toBe(11);
+      expect(report.check.summary.noBaseline).toBe(28);
       expect(report.check.summary.captureNeeded).toBe(true);
       expect(report.check.summary.failed).toBe(true);
       expect(stderr).toContain("fingerprint cell");
@@ -715,7 +713,7 @@ describe("report harness mismatch is never a green result", () => {
       "--format", "json",
     ]);
     const report = JSON.parse(captured);
-    expect(failed).toBe(true);
+    expect(failed).toBe(2);
     expect(report.check.summary.captureNeeded).toBe(true);
     expect(report.prComment).toContain("Not compared");
     expect(report.prComment).not.toContain("No significant regression");

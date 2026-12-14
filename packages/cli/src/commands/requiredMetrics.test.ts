@@ -15,6 +15,7 @@ describe("findRequiredFailures", () => {
       result("RainbowConnection.html", {
         refreshCanvasCallCount: 4,
         maxDepth: 100,
+        exportRetainedHeap: 500000,
       }),
       result("Frere-Jacques.html", {
         transportEventRatio: 0.0253,

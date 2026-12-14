@@ -80,6 +80,7 @@ function healthyPages(): BaselineData["pages"] {
       saveTime: stats([150, 151, 152, 153, 154]),
       peakHeapDuringExport: stats([27.0e6, 27.1e6, 27.2e6, 27.3e6, 27.4e6]),
       maxDepth: stats([100, 100, 100, 100, 100]),
+      exportRetainedHeap: stats([500000, 500100, 500200, 500300, 500400]),
       // PR #7923's witness, and the healthy value is 0: _suppressRefresh stops
       // the load repainting, so the app asks for no refresh at all. This is why
       // validate must never treat 0 here as "the path was not exercised".

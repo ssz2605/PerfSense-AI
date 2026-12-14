@@ -145,6 +145,7 @@ describe('baseline save contract', () => {
             // Required for #7923 and #7970; save refuses to write without them.
             refreshCanvasCallCount: 0,
             maxDepth: 100,
+            exportRetainedHeap: 500000,
           },
         })),
       },

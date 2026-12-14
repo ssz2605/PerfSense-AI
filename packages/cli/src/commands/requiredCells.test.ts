@@ -278,6 +278,7 @@ describe("required-cell presence checking", () => {
         result("RainbowConnection.html", {
           refreshCanvasCallCount: null,
           maxDepth: null,
+          exportRetainedHeap: null,
         }),
       ],
       ["RainbowConnection.html"],
@@ -285,6 +286,7 @@ describe("required-cell presence checking", () => {
     expect(failures.map((f) => `${f.fixture}/${f.metric}`)).toEqual([
       "RainbowConnection.html/refreshCanvasCallCount",
       "RainbowConnection.html/maxDepth",
+      "RainbowConnection.html/exportRetainedHeap",
     ]);
   });
 });

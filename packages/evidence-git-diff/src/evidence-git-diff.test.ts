@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { scanPerfSensitiveChanges } from './index';
+import { scanPerfSensitiveChanges, collectGitDiffEvidence } from './index';
 
 describe('scanPerfSensitiveChanges', () => {
   it('detects a widened setTimeout delay as increased on the changed file', () => {
@@ -139,5 +139,33 @@ describe('scanPerfSensitiveChanges', () => {
     ].join('\n');
 
     expect(scanPerfSensitiveChanges(patch)).toEqual([]);
+  });
+});
+describe('diff range', () => {
+  it('covers every commit since the merge base, not just the last', async () => {
+    const fs = await import('fs');
+    const os = await import('os');
+    const path = await import('path');
+    const { execFileSync } = await import('child_process');
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'perfsense-diff-'));
+    const git = (...args: string[]) =>
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: repo, stdio: 'pipe' });
+    const commit = (file: string, text: string) => {
+      fs.writeFileSync(path.join(repo, file), text);
+      git('add', file);
+      git('commit', '-qm', file);
+    };
+    try {
+      git('init', '-q');
+      commit('a.js', 'const a = 1;\n');
+      git('branch', 'base');
+      commit('slow.js', 'for (let i = 0; i < 1e9; i++) {}\n');
+      commit('docs.md', 'notes\n');
+      const summary = (ref?: string) => JSON.stringify(collectGitDiffEvidence('loadTime', repo, ref));
+      expect(summary()).not.toContain('slow.js');
+      expect(summary('base')).toContain('slow.js');
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
   });
 });

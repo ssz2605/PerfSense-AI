@@ -1,8 +1,8 @@
 import path from "path";
 import fs from "fs";
 import { BenchmarkDriver, isUrl } from "@perfsense/driver-playwright";
-import { CORE_PLUGIN_REGISTRY } from "@perfsense/metrics-core";
-import { MUSICBLOCKS_PLUGIN_REGISTRY } from "@perfsense/metrics-musicblocks";
+import { configureMatrix, type MatrixConfig } from "@perfsense/benchmark-matrix";
+import { resolvePlugins } from "../plugins";
 import { median } from "@perfsense/statistics";
 import type { MetricPlugin } from "@perfsense/core";
 
@@ -21,12 +21,9 @@ interface ConfigFile {
   repeatRuns?: number;
   panSteps?: number;
   panSettleMs?: number;
+  matrix?: MatrixConfig["matrix"];
+  warmup?: number;
 }
-
-const PLUGIN_REGISTRY: Record<string, new () => MetricPlugin> = {
-  ...CORE_PLUGIN_REGISTRY,
-  ...MUSICBLOCKS_PLUGIN_REGISTRY,
-};
 
 const DEFAULT_METRICS = ["ttfb", "fcp", "lcp"];
 
@@ -44,6 +41,8 @@ interface Args {
   repeatRuns?: number;
   panSteps?: number;
   panSettleMs?: number;
+  matrix?: MatrixConfig["matrix"];
+  warmup?: number;
 }
 
 export function parseArgs(argv: string[]): Args {
@@ -60,6 +59,8 @@ export function parseArgs(argv: string[]): Args {
   let repeatRuns: number | undefined;
   let panSteps: number | undefined;
   let panSettleMs: number | undefined;
+  let matrix: MatrixConfig["matrix"];
+  let warmup: number | undefined;
 
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === "--pages" && i + 1 < argv.length) {
@@ -101,6 +102,8 @@ export function parseArgs(argv: string[]): Args {
         repeatRuns = config.repeatRuns;
         panSteps = config.panSteps;
         panSettleMs = config.panSettleMs;
+        matrix = config.matrix;
+        warmup = config.warmup;
         if (config.fixtures) {
           for (const [pageName, rel] of Object.entries(config.fixtures)) {
             fixtures[pageName] = path.isAbsolute(rel)
@@ -139,6 +142,8 @@ export function parseArgs(argv: string[]): Args {
     repeatRuns,
     panSteps,
     panSettleMs,
+    matrix,
+    warmup,
   };
 }
 
@@ -171,18 +176,11 @@ export async function run(argv: string[]): Promise<void> {
     repeatRuns: args.repeatRuns,
     panSteps: args.panSteps,
     panSettleMs: args.panSettleMs,
+    warmup: args.warmup,
   });
 
-  const plugins: MetricPlugin[] = args.metrics.map((name) => {
-    const Cls = PLUGIN_REGISTRY[name.toLowerCase()];
-    if (!Cls) {
-      console.error(
-        `Error: unknown metric "${name}". Available: ${Object.keys(PLUGIN_REGISTRY).join(", ")}`,
-      );
-      process.exit(1);
-    }
-    return new Cls();
-  });
+  configureMatrix({ matrix: args.matrix, pages: args.pages });
+  const plugins = resolvePlugins(args.metrics, args.pages);
 
   const origDir = process.cwd();
   process.chdir(pagesDir);
@@ -197,6 +195,12 @@ export async function run(argv: string[]): Promise<void> {
   const outPath = path.resolve(args.out);
   fs.writeFileSync(outPath, JSON.stringify(results, null, 2));
   console.log(`\nSaved raw results to ${outPath}`);
+  // A page that never produced a run is not a successful benchmark.
+  const dead = results.filter((p) => !p.runs.some((r) => Object.values(r.metrics).some((v) => v !== null)));
+  if (dead.length > 0) {
+    console.error(`No measurements for: ${dead.map((p) => p.page).join(", ")}`);
+    process.exitCode = 2;
+  }
 
   console.log("\n=== Median summary ===");
   const pluginUnits: Record<string, string> = {};
@@ -209,15 +213,18 @@ export async function run(argv: string[]): Promise<void> {
   };
   for (const pageResult of results) {
     const pluginNames = plugins.map((p) => p.name);
-    const medians: Record<string, number> = {};
+    const medians: Record<string, number | null> = {};
     for (const name of pluginNames) {
       const values = pageResult.runs
         .map((r) => r.metrics[name])
         .filter((v): v is number => typeof v === 'number');
-      medians[name] = values.length > 0 ? median(values) : 0;
+      medians[name] = values.length > 0 ? median(values) : null;
     }
     const line = pluginNames
-      .map((name) => `${name}=${formatSummary(medians[name], pluginUnits[name])}`)
+      .map((name) => {
+        const m = medians[name];
+        return `${name}=${m === null ? "no data" : formatSummary(m, pluginUnits[name])}`;
+      })
       .join("  ");
     console.log(`${pageResult.page}: ${line}`);
   }

@@ -1,6 +1,6 @@
 import type { Evidence, EvidenceHighlight } from '@perfsense/core';
 import * as crypto from 'crypto';
-import { execSync } from 'child_process';
+import { execFileSync } from 'child_process';
 
 function makeId(): string {
   return 'git-' + crypto.randomBytes(4).toString('hex') + '-' + Date.now().toString(36);
@@ -231,10 +231,32 @@ export function scanPerfSensitiveChanges(patch: string): PerfSensitiveChange[] {
   return findings;
 }
 
-function runGitDiff(cwd: string): DiffResult | null {
+function git(cwd: string, args: string[]): string {
+  // stderr is captured: outside a repository git prints its whole usage text.
+  return execFileSync('git', args, {
+    cwd,
+    encoding: 'utf-8',
+    timeout: 15000,
+    maxBuffer: 32 * 1024 * 1024,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+}
+
+/**
+ * Where the change under test starts: the merge base with `baseRef`, so every
+ * commit of a pull request is included and unrelated base-branch commits are
+ * not. Without a base ref, only the last commit can be assumed.
+ */
+export function diffStart(cwd: string, baseRef?: string): string {
+  if (!baseRef) return 'HEAD~1';
+  return git(cwd, ['merge-base', baseRef, 'HEAD']).trim();
+}
+
+function runGitDiff(cwd: string, baseRef?: string): DiffResult | null {
   try {
-    const numstatOut = execSync('git diff HEAD~1 --numstat', { cwd, encoding: 'utf-8', timeout: 5000 });
-    const patchOut = execSync('git diff HEAD~1 --unified=3', { cwd, encoding: 'utf-8', timeout: 8000 });
+    const from = diffStart(cwd, baseRef);
+    const numstatOut = git(cwd, ['diff', from, '--numstat']);
+    const patchOut = git(cwd, ['diff', from, '--unified=3']);
 
     const perfSensitive = scanPerfSensitiveChanges(patchOut);
 
@@ -260,7 +282,7 @@ function runGitDiff(cwd: string): DiffResult | null {
     const pkgChange = changes.find((c: ChangeEntry) => c.file === 'package.json' || c.file.endsWith('/package.json'));
     if (pkgChange) {
       try {
-        execSync('git diff HEAD~1 -- package.json', { cwd, encoding: 'utf-8', timeout: 3000 })
+        git(cwd, ['diff', from, '--', 'package.json'])
           .split('\n')
           .filter((l: string) => /^\+\s+"/.test(l))
           .forEach((line: string) => {
@@ -286,10 +308,14 @@ function runGitDiff(cwd: string): DiffResult | null {
   }
 }
 
-export function collectGitDiffEvidence(metricName: string, repoDir?: string): Evidence {
+export function collectGitDiffEvidence(
+  metricName: string,
+  repoDir?: string,
+  baseRef?: string,
+): Evidence {
   const startTime = Date.now();
   const cwd = repoDir || process.cwd();
-  const result = runGitDiff(cwd);
+  const result = runGitDiff(cwd, baseRef);
 
   if (!result) {
     return {
@@ -298,7 +324,7 @@ export function collectGitDiffEvidence(metricName: string, repoDir?: string): Ev
       metricName,
       timestamp: startTime,
       confidence: 0,
-      summary: 'Git diff not available (not a git repo or no previous commit)',
+      summary: 'Git diff not available (not a git repo, or the base commit is missing from a shallow clone)',
       highlights: [{ label: 'Git diff', value: 'Not available', severity: 'info' as const }],
     };
   }

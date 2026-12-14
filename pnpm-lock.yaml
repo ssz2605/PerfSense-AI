@@ -57,12 +57,6 @@ importers:
       '@perfsense/evidence-git-diff':
         specifier: workspace:*
         version: link:../evidence-git-diff
-      '@perfsense/evidence-network':
-        specifier: workspace:*
-        version: link:../evidence-network
-      '@perfsense/evidence-trace':
-        specifier: workspace:*
-        version: link:../evidence-trace
       '@perfsense/metrics-core':
         specifier: workspace:*
         version: link:../metrics-core
@@ -116,15 +110,9 @@ importers:
       '@perfsense/core':
         specifier: workspace:*
         version: link:../core
-      '@perfsense/evidence-git-diff':
+      '@perfsense/metrics-musicblocks':
         specifier: workspace:*
-        version: link:../evidence-git-diff
-      '@perfsense/evidence-network':
-        specifier: workspace:*
-        version: link:../evidence-network
-      '@perfsense/evidence-trace':
-        specifier: workspace:*
-        version: link:../evidence-trace
+        version: link:../metrics-musicblocks
       playwright:
         specifier: ^1.47.0
         version: 1.62.0
@@ -138,32 +126,6 @@ importers:
       '@perfsense/core':
         specifier: workspace:*
         version: link:../core
-    devDependencies:
-      '@types/node':
-        specifier: ^20.0.0
-        version: 20.19.43
-
-  packages/evidence-network:
-    dependencies:
-      '@perfsense/core':
-        specifier: workspace:*
-        version: link:../core
-      playwright:
-        specifier: ^1.47.0
-        version: 1.62.0
-    devDependencies:
-      '@types/node':
-        specifier: ^20.0.0
-        version: 20.19.43
-
-  packages/evidence-trace:
-    dependencies:
-      '@perfsense/core':
-        specifier: workspace:*
-        version: link:../core
-      playwright:
-        specifier: ^1.47.0
-        version: 1.62.0
     devDependencies:
       '@types/node':
         specifier: ^20.0.0

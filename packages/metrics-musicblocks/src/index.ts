@@ -35,6 +35,7 @@ export { CanvasInkCoverage } from './canvasInkCoverage';
 export { CanvasInkDrift } from './canvasInkDrift';
 export { RetainedHeapSlope } from './retainedHeapSlope';
 export { PeakHeapDuringExport } from './peakHeapDuringExport';
+export { ExportRetainedHeap } from './exportRetainedHeap';
 export {
   checkTransportSeamAlive,
   FRERE_JACQUES_TRANSPORT_METRICS,

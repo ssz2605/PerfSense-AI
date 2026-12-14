@@ -4,7 +4,7 @@ import type {
   LikelyCause,
 } from "@perfsense/correlation-engine";
 import {
-  BENCHMARK_MATRIX,
+  getMatrix,
   formatDeltaPercent,
   formatFixtureName,
   formatMetricValue,
@@ -84,6 +84,8 @@ export interface CheckResult {
     inconclusive?: number;
     changed?: number;
     captureNeeded?: boolean;
+    /** Only "pass" is success; "incomplete" means something was not compared. */
+    outcome?: "pass" | "regression" | "incomplete";
   };
   correlation?: CorrelationResult;
   correlationError?: string;
@@ -94,6 +96,8 @@ export interface CheckResult {
 export interface PRReportOptions {
   /** Pull-request number, e.g. "27". */
   pr?: string;
+  /** Caveats about how the run was measured, shown under the header. */
+  notes?: string[];
   /** Head commit short/long SHA. */
   head?: string;
   /** Baseline reference, e.g. "origin/master". */
@@ -257,14 +261,12 @@ function groupByFixture(result: CheckResult): FixtureView[] {
     byFixture.set(r.page, list);
   }
   const views: FixtureView[] = [];
-  for (const contract of BENCHMARK_MATRIX) {
-    const entries = byFixture.get(contract.fixture);
+  const listed = getMatrix().map((c) => c.fixture);
+  const order = [...listed, ...[...byFixture.keys()].filter((p) => !listed.includes(p))];
+  for (const fixture of order) {
+    const entries = byFixture.get(fixture);
     if (entries && entries.length > 0) {
-      views.push({
-        fixture: contract.fixture,
-        displayName: contract.displayName,
-        entries,
-      });
+      views.push({ fixture, displayName: formatFixtureName(fixture), entries });
     }
   }
   return views;
@@ -288,6 +290,8 @@ function fixtureSummaryStatus(view: FixtureView): FixtureSummaryStatus {
     return { icon: "🔴", label: "Regression" };
   if (verified.some((e) => e.status === "CHANGED"))
     return { icon: "🔶", label: "Changed" };
+  if (verified.some((e) => e.status === "INCONCLUSIVE" || e.status === "NO_BASELINE"))
+    return { icon: "⚠️", label: "Incomplete" };
   if (verified.some((e) => e.status === "WARNING"))
     return { icon: "🟠", label: "Warning" };
   if (verified.some((e) => e.status === "IMPROVEMENT"))
@@ -588,6 +592,7 @@ export function generatePRComment(
     : null;
 
   lines.push(...baselineBanner(result.baselineMeta, aiUnavailableReason));
+  for (const note of options.notes ?? []) lines.push(`> ⚠ ${note}`, "");
 
   // ── Performance Check (overall status + fixture summary) ─────────────
   lines.push("## Performance Check");
@@ -602,8 +607,16 @@ export function generatePRComment(
     lines.push("");
   }
   const notCompared = result.baselineMeta?.harness?.state === "mismatch";
+  const incomplete = result.summary.outcome === "incomplete";
   if (notCompared && regressions.length === 0 && changed.length === 0) {
     lines.push("⛔ Not compared — re-capture the baseline");
+  } else if (incomplete && regressions.length === 0 && changed.length === 0) {
+    lines.push("⚠️ Incomplete — this is not a pass");
+    lines.push("");
+    lines.push(
+      `${result.summary.inconclusive ?? 0} cell(s) could not be compared and ` +
+        `${result.summary.noBaseline ?? 0} have no baseline. ${warnings.length} warning(s).`,
+    );
   } else if (regressions.length > 0) {
     lines.push("🔴 Performance regression detected");
     lines.push("");

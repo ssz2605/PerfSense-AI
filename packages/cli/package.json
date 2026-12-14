@@ -18,8 +18,6 @@
     "@perfsense/metrics-musicblocks": "workspace:*",
     "@perfsense/driver-playwright": "workspace:*",
     "@perfsense/statistics": "workspace:*",
-    "@perfsense/evidence-trace": "workspace:*",
-    "@perfsense/evidence-network": "workspace:*",
     "@perfsense/evidence-git-diff": "workspace:*",
     "@perfsense/correlation-engine": "workspace:*",
     "@perfsense/reporter-github": "workspace:*",
