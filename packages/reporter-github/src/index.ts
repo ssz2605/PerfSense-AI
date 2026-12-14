@@ -210,7 +210,7 @@ function causeLines(
       lines.push(`**Function:** ${lc.causeEvidence.function}`);
     }
     lines.push("");
-    lines.push("**AI analysis:**");
+    lines.push("**AI analysis:** _(generated text, not verified)_");
     lines.push(lc.rationale ?? lc.description);
     lines.push("");
     return lines;
@@ -220,7 +220,7 @@ function causeLines(
   if (cmc) {
     lines.push(`**Likely cause:** \`${formatSource(cmc)}\``);
     lines.push("");
-    lines.push("**AI analysis:**");
+    lines.push("**AI analysis:** _(generated text, not verified)_");
     lines.push(
       `${cmc.description} This source affects ${cmc.affectedMetrics.join(", ")} and is shared across those metrics.`,
     );
@@ -233,7 +233,7 @@ function causeLines(
   // the metric regressed instead of stopping at "No likely cause."
   const aiText = aiPerMetric ? aiPerMetric[entry.metric] : undefined;
   if (aiText) {
-    lines.push("**AI analysis:**");
+    lines.push("**AI analysis:** _(generated text, not verified)_");
     lines.push(aiText);
     lines.push("");
     return lines;

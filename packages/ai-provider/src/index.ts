@@ -39,6 +39,11 @@ const DEFAULT_MODELS: Record<AIProvider, string> = {
 /** Hard ceiling on a single AI request, so a hung provider cannot stall the report. */
 export const AI_TIMEOUT_MS = 60_000;
 
+/** Extra attempts after a rate limit or a server error. */
+export const AI_RETRIES = 2;
+export const AI_RETRY_DELAY_MS = 500;
+export const AI_MAX_CHARS = 8000;
+
 /**
  * `fetch` with a hard timeout and a message that names the cause. Without this
  * a hung provider fails at the job-level timeout with a generic abort that the
@@ -46,7 +51,14 @@ export const AI_TIMEOUT_MS = 60_000;
  */
 export async function fetchWithTimeout(url: string, init: RequestInit = {}): Promise<Response> {
   try {
-    return await fetch(url, { ...init, signal: AbortSignal.timeout(AI_TIMEOUT_MS) });
+    for (let attempt = 0; ; attempt++) {
+      const response = await fetch(url, { ...init, signal: AbortSignal.timeout(AI_TIMEOUT_MS) });
+      const transient = response.status === 429 || response.status >= 500;
+      if (!transient || attempt >= AI_RETRIES) return response;
+      const asked = Number(response.headers?.get('retry-after')) * 1000;
+      const delay = Math.min(asked > 0 ? asked : AI_RETRY_DELAY_MS * 2 ** attempt, 10_000);
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
   } catch (err) {
     const name = (err as { name?: string } | null)?.name;
     if (name === 'TimeoutError' || name === 'AbortError') {
@@ -302,10 +314,36 @@ export function parseAIResponse(content: string): AIOutput {
   return { explanation, suggestions, confidence };
 }
 
+/**
+ * A model's answer is untrusted text. An empty one is an error, an enormous one
+ * is cut, and a file it names that the evidence never mentioned is called out.
+ */
+export function validateAIOutput(output: AIOutput, input: AIInput): AIOutput {
+  let explanation = output.explanation.trim();
+  if (!explanation) throw new Error('the AI provider returned an empty response');
+  if (explanation.length > AI_MAX_CHARS) {
+    explanation = `${explanation.slice(0, AI_MAX_CHARS)}\n\n(truncated)`;
+  }
+  const known = [
+    ...(input.gitContext?.filesChanged ?? []),
+    ...Object.values(input.correlation?.metrics ?? {}).map((m) => m.likelyCause?.source ?? ''),
+  ].join('\n');
+  const cited = explanation.match(/[\w./-]+\.(?:tsx?|jsx?|mjs|cjs|css|html)\b/g) ?? [];
+  const unsupported = [...new Set(cited)].filter((file) => !known.includes(file));
+  if (unsupported.length > 0) {
+    explanation += `\n\n_Not supported by the collected evidence: the text above names ${unsupported.join(', ')}._`;
+  }
+  return { ...output, explanation, confidence: unsupported.length > 0 ? 'low' : output.confidence };
+}
+
 export async function analyzeRegression(
   input: AIInput,
   config: AIProviderConfig,
 ): Promise<AIOutput> {
+  return validateAIOutput(await callProvider(input, config), input);
+}
+
+async function callProvider(input: AIInput, config: AIProviderConfig): Promise<AIOutput> {
   const systemPrompt = input.systemPrompt || buildSystemPrompt(input.correlation, input.gitContext);
   switch (config.provider) {
     case 'openai':

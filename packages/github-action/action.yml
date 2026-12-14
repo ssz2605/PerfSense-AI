@@ -1,27 +1,75 @@
 name: 'PerfSense AI'
-description: 'Benchmark and detect performance regressions'
+description: 'Measure a change against its base revision and report performance regressions'
 inputs:
+  config:
+    description: 'Path to perfsense.config.json, relative to the workspace'
+    default: 'perfsense.config.json'
+  base-ref:
+    description: 'Revision to compare against. Defaults to the pull request base, else HEAD~1'
+    default: ''
+  build-command:
+    description: 'Shell command run in both checkouts before measuring'
+    default: ''
+  serve-dir:
+    description: 'Directory to serve, relative to each checkout'
+    default: '.'
+  runs:
+    description: 'Measurement pairs per page (default from config, minimum 6)'
+    default: ''
+  fail-on-regression:
+    description: 'true fails the job unless the verdict is pass; false only warns'
+    default: 'false'
+  github-token:
+    description: 'Token used to post the pull request comment'
+    default: ${{ github.token }}
   api-key:
-    description: 'OpenAI/Anthropic API key (optional, enables AI analysis)'
-    required: false
+    description: 'OpenAI or Anthropic key. Optional; detection never depends on it'
+    default: ''
   ai-provider:
-    description: 'openai | anthropic | ollama'
+    description: 'openai | anthropic'
     default: 'openai'
   ai-model:
-    description: "Model name (empty selects the provider's default)"
+    description: 'Model name. Empty selects the provider default'
     default: ''
-  github-token:
-    description: 'Token used to post the PR comment'
-    default: ${{ github.token }}
-  fail-on-regression:
-    description: 'true | false'
-    default: 'false'
-  config:
-    description: 'Path to perfsense.config.json'
-    default: './perfsense.config.json'
-  baseline-ref:
-    description: 'Git ref to compare against (e.g., main, HEAD~1)'
-    default: 'HEAD~1'
+outputs:
+  verdict:
+    description: 'pass | regression | incomplete'
+    value: ${{ steps.compare.outputs.verdict }}
+  report-dir:
+    description: 'Directory with report.md, report.json and the raw runs'
+    value: ${{ steps.compare.outputs.report-dir }}
 runs:
-  using: 'node20'
-  main: 'dist/index.js'
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: '22'
+    - name: Build PerfSense
+      shell: bash
+      working-directory: ${{ github.action_path }}/../..
+      run: |
+        corepack enable
+        pnpm install --frozen-lockfile
+        pnpm build
+        pnpm --filter @perfsense/driver-playwright exec playwright install --with-deps chromium
+    - name: Compare base and head
+      id: compare
+      shell: bash
+      env:
+        INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_BASE_REF: ${{ inputs.base-ref }}
+        INPUT_BUILD_COMMAND: ${{ inputs.build-command }}
+        INPUT_SERVE_DIR: ${{ inputs.serve-dir }}
+        INPUT_RUNS: ${{ inputs.runs }}
+        INPUT_FAIL_ON_REGRESSION: ${{ inputs.fail-on-regression }}
+        INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
+        INPUT_API_KEY: ${{ inputs.api-key }}
+        INPUT_AI_PROVIDER: ${{ inputs.ai-provider }}
+        INPUT_AI_MODEL: ${{ inputs.ai-model }}
+      run: node "${{ github.action_path }}/src/main.mjs"
+    - name: Upload report
+      if: always() && steps.compare.outputs.report-dir != ''
+      uses: actions/upload-artifact@v4
+      with:
+        name: perfsense-report-${{ github.job }}-${{ strategy.job-index }}
+        path: ${{ steps.compare.outputs.report-dir }}

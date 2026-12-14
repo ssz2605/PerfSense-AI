@@ -1,0 +1,45 @@
+name: CI
+on:
+  push:
+    branches: [main, 'audit/**']
+  pull_request:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm lint
+      - run: pnpm --filter @perfsense/driver-playwright exec playwright install --with-deps chromium
+      - run: pnpm test
+
+  action:
+    # Uses the action the way another repository would, on a sample project.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: .perfsense
+      - name: Create a sample project with a regression
+        run: |
+          git init -q
+          git config user.name ci && git config user.email ci@example.com
+          echo .perfsense/ >> .git/info/exclude
+          echo '<script>window.__perfsenseCounters={renders:3}</script>' > index.html
+          echo '{"pages":["index.html"],"metrics":["count:renders"],"exactMetrics":["count:renders"]}' > perfsense.config.json
+          git add -A && git commit -qm base
+          echo '<script>window.__perfsenseCounters={renders:40}</script>' > index.html
+          git commit -qam regression
+      - id: perfsense
+        uses: ./.perfsense/packages/github-action
+      - name: The regression must have been found
+        run: test "${{ steps.perfsense.outputs.verdict }}" = "regression"

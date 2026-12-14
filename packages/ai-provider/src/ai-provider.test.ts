@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import fs from 'fs';
 import path from 'path';
-import { buildSystemPrompt, parseAIResponse, generateAIAnalysis, buildEvidenceBriefing, buildOllamaUserMessage } from './index';
+import { buildSystemPrompt, parseAIResponse, generateAIAnalysis, buildEvidenceBriefing, buildOllamaUserMessage, analyzeRegression } from './index';
 import type { CorrelationResult } from '@perfsense/correlation-engine';
 
 const mockCorrelation: CorrelationResult = {
@@ -208,5 +208,44 @@ describe('provider key isolation', () => {
     );
     expect(result).toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('untrusted model output and transient failures', () => {
+  const input = {
+    correlation: { metrics: { LCP: { likelyCause: { source: 'src/render.ts' } } } },
+    gitContext: { commit: '', message: '', author: '', filesChanged: ['src/app.ts'] },
+    systemPrompt: 'x',
+  } as never;
+  const config = { provider: 'openai' as const, apiKey: 'k', model: 'm' };
+  const reply = (status: number, content = '') =>
+    new Response(JSON.stringify({ choices: [{ message: { content } }] }), {
+      status,
+      headers: { 'retry-after': '0.001' },
+    });
+
+  it('rejects an empty answer', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => reply(200, '   ')));
+    await expect(analyzeRegression(input, config)).rejects.toThrow(/empty/);
+    vi.unstubAllGlobals();
+  });
+
+  it('flags a file the evidence never mentioned', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => reply(200, 'src/render.ts is fine, blame src/invented.ts')));
+    const out = await analyzeRegression(input, config);
+    expect(out.explanation).toContain('names src/invented.ts.');
+    expect(out.confidence).toBe('low');
+    vi.unstubAllGlobals();
+  });
+
+  it('retries a rate limit, then gives up with the status', async () => {
+    const ok = vi.fn().mockResolvedValueOnce(reply(429)).mockResolvedValueOnce(reply(200, 'fine'));
+    vi.stubGlobal('fetch', ok);
+    expect((await analyzeRegression(input, config)).explanation).toBe('fine');
+    const down = vi.fn(async () => reply(503));
+    vi.stubGlobal('fetch', down);
+    await expect(analyzeRegression(input, config)).rejects.toThrow(/503/);
+    expect(down).toHaveBeenCalledTimes(3);
+    vi.unstubAllGlobals();
   });
 });
