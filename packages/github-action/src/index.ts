@@ -1,14 +1,15 @@
 import * as core from '@actions/core';
 import * as github from '@actions/github';
-import { execSync } from 'child_process';
+import { execFileSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
+import { captureCli } from './cli';
 
 async function run(): Promise<void> {
   try {
     const apiKey = core.getInput('api-key');
     const aiProvider = core.getInput('ai-provider') || 'openai';
-    const aiModel = core.getInput('ai-model') || 'gpt-4o-mini';
+    const aiModel = core.getInput('ai-model');
     const failOnRegression = core.getInput('fail-on-regression') === 'true';
     const configPath = core.getInput('config') || './perfsense.config.json';
     const baselineRef = core.getInput('baseline-ref') || 'HEAD~1';
@@ -26,7 +27,7 @@ async function run(): Promise<void> {
 
     // Run benchmark
     core.info('Running benchmark...');
-    execSync(`npx perfsense benchmark --config "${configPath}" --out results.json`, {
+    execFileSync('npx', ['perfsense', 'benchmark', '--config', configPath, '--out', 'results.json'], {
       cwd: repoPath,
       stdio: 'inherit',
     });
@@ -37,7 +38,7 @@ async function run(): Promise<void> {
 
     if (!baselineExists) {
       // First run: save current as baseline
-      execSync(`npx perfsense baseline save --from results.json --out "${baselineFile}"`, {
+      execFileSync('npx', ['perfsense', 'baseline', 'save', '--from', 'results.json', '--out', baselineFile], {
         cwd: repoPath,
         stdio: 'inherit',
       });
@@ -47,9 +48,11 @@ async function run(): Promise<void> {
 
     // Run check with evidence and correlation
     core.info('Running check...');
-    const checkOutput = execSync(
-      `npx perfsense check --baseline "${baselineFile}" --current results.json --config "${configPath}" --statistical --format json`,
-      { cwd: repoPath, encoding: 'utf-8' },
+    const checkOutput = captureCli(
+      'npx',
+      ['perfsense', 'check', '--baseline', baselineFile, '--current', 'results.json',
+        '--config', configPath, '--statistical', '--format', 'json'],
+      repoPath,
     );
 
     const checkResult = JSON.parse(checkOutput.trim());
@@ -58,9 +61,16 @@ async function run(): Promise<void> {
       core.info('Regressions detected. Running report...');
 
       // Generate PR comment
-      const reportOutput = execSync(
-        `npx perfsense report --baseline "${baselineFile}" --current results.json --config "${configPath}" --repository "${repoPath}" --source-maps "${path.join(repoPath, 'dist')}" ${apiKey ? `--ai-provider ${aiProvider} --ai-model ${aiModel} --api-key ${apiKey}` : ''}`,
-        { cwd: repoPath, encoding: 'utf-8' },
+      const aiArgs = apiKey
+        ? ['--ai-provider', aiProvider, '--api-key', apiKey,
+          ...(aiModel ? ['--ai-model', aiModel] : [])]
+        : [];
+      const reportOutput = captureCli(
+        'npx',
+        ['perfsense', 'report', '--baseline', baselineFile, '--current', 'results.json',
+          '--config', configPath, '--repository', repoPath,
+          '--source-maps', path.join(repoPath, 'dist'), ...aiArgs],
+        repoPath,
       );
 
       // Post PR comment
@@ -94,8 +104,8 @@ async function run(): Promise<void> {
 
 function getChangedFiles(repoPath: string, baselineRef: string): string[] {
   try {
-    const output = execSync(
-      `git diff --name-only ${baselineRef}...HEAD`,
+    const output = execFileSync(
+      'git', ['diff', '--name-only', `${baselineRef}...HEAD`],
       { cwd: repoPath, encoding: 'utf-8' },
     );
     return output.trim().split('\n').filter(Boolean);

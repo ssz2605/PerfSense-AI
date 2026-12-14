@@ -63,13 +63,15 @@ const TRANSPORT_COLLECTOR_SNIPPET = `
     const transport = mb.logo.synth.transport;
     if (typeof transport.schedule !== 'function') return;
     ps.transportLatched = true;
-    ps.transport = { latencies: [], scheduledTx: [], firedAudio: [], onset: null, count: 0 };
+    ps.transport = { latencies: [], scheduledTx: [], firedAudio: [], onset: null, count: 0, pending: 0 };
     const origSchedule = transport.schedule.bind(transport);
     transport.schedule = function (cb, time) {
       const scheduleWall = performance.now();
+      ps.transport.pending = ps.transport.pending + 1;
       const id = origSchedule(function (audioContextTime) {
         const firedWall = performance.now();
         const t = ps.transport;
+        t.pending = Math.max(0, t.pending - 1);
         t.latencies.push(firedWall - scheduleWall);
         t.scheduledTx.push(typeof time === 'number' ? time : null);
         t.firedAudio.push(typeof audioContextTime === 'number' ? audioContextTime : null);
@@ -79,6 +81,15 @@ const TRANSPORT_COLLECTOR_SNIPPET = `
       }, time);
       return id;
     };
+    // This collector usually latches first, so the run-end wait depends on it to
+    // know that notes are still queued.
+    if (typeof transport.cancel === 'function') {
+      const origCancel = transport.cancel.bind(transport);
+      transport.cancel = function () {
+        ps.transport.pending = 0;
+        return origCancel.apply(this, arguments);
+      };
+    }
   })();
 `;
 
@@ -335,24 +346,20 @@ export async function installExecutionCollector(
 }
 
 /**
- * Wraps `__mb.render.refreshCanvas` with a counter, so every refresh request the
- * app issues from then on is visible. PR #7923 suppressed the load-time flood of
- * these calls, so the healthy build records 0 here and that 0 is the whole point
- * of the cell.
+ * Counts the repaints that actually get past PR #7923's load-time guard.
  *
- * Because 0 is the healthy value, "latched and counted nothing" and "never
- * installed" must not be able to look alike. They are kept apart three ways:
+ * The count is taken on `activity._startRenderLoop()`, which
+ * `activity.refreshCanvas()` reaches only after `if (this._suppressRefresh)
+ * return;`. Counting refreshCanvas() calls cannot work: the app calls it just
+ * as often with or without the guard. Wrapping `__mb.render.refreshCanvas`
+ * cannot work either: that bridge alias is only ever called by the benchmark, so
+ * it read 0 on healthy and reverted builds alike.
  *
- *   1. `ps.refreshCanvasLatched` is set only by a successful wrap, and
- *      `ps.refreshCanvasCalls` is initialised in the same breath — so a latched
- *      page always has a number and a non-latched page never does.
- *   2. The install RETRIES. `__mb.stage` and `__mb.render` are created at
- *      different points of activity init, so a single attempt that found the
- *      stage but not the render object used to give up for good and leave the
- *      metric null on all five runs.
- *   3. readPerfsense maps "no latch" to null (never to 0) and reports the latch
- *      itself as `refreshCanvasWrapperLatched`, and this installer throws when
- *      the wrap never lands, so the run is discarded instead of published.
+ * Measured on RainbowConnection during openProject: about 5,933 healthy
+ * (varies by 1), 39,483 with the guard removed.
+ *
+ * The install retries because the bridge is assigned during activity init, and
+ * throws if it never lands so that "no wrapper" reads as null, never as 0.
  */
 export async function installRefreshCanvasCounter(
   page: Page,
@@ -367,15 +374,16 @@ export async function installRefreshCanvasCounter(
           (window as any).__perfsense || {});
         if (ps.refreshCanvasLatched) return true;
         const mb = (window as any).__mb;
-        if (!mb || !mb.render || typeof mb.render.refreshCanvas !== "function") {
+        const activity = mb?.blocks?.activity;
+        if (!activity || typeof activity._startRenderLoop !== "function") {
           return false;
         }
         ps.refreshCanvasLatched = true;
         ps.refreshCanvasCalls = 0;
-        const orig = mb.render.refreshCanvas.bind(mb.render);
-        mb.render.refreshCanvas = function () {
+        const orig = activity._startRenderLoop;
+        activity._startRenderLoop = function (this: unknown, ...args: unknown[]) {
           ps.refreshCanvasCalls = ps.refreshCanvasCalls + 1;
-          return orig.apply(mb.render, arguments as any);
+          return orig.apply(this ?? activity, args);
         };
         return true;
       });
@@ -385,7 +393,7 @@ export async function installRefreshCanvasCounter(
     await page.waitForTimeout(250);
   }
   throw new Error(
-    `refreshCanvas counter did not install: window.__mb.render.refreshCanvas ` +
+    `refreshCanvas counter did not install: window.__mb.blocks.activity ` +
       `never appeared within ${timeoutMs}ms, so refreshCanvasCallCount cannot be ` +
       `distinguished from a healthy 0`,
   );

@@ -800,7 +800,9 @@ export const repeatedRunSnippet = `
   // "how much is drawn" without hardcoding a palette colour.
   const STRIDE = 4;
   const inkOf = () => {
-    const canvas = document.getElementById('myCanvas');
+    // Turtles draw on #overlayCanvas (js/turtle.js); #myCanvas is the block UI,
+    // which looks the same whether or not the drawing survived.
+    const canvas = document.getElementById('overlayCanvas') || document.getElementById('myCanvas');
     if (!canvas || !canvas.width || !canvas.height) return null;
     let ctx = null;
     try { ctx = canvas.getContext('2d'); } catch (e) { return null; }
@@ -815,7 +817,7 @@ export const repeatedRunSnippet = `
     let sampled = 0;
     const pixels = [];
     for (let i = 0; i < data.length; i += 4 * STRIDE) {
-      const key = (data[i] << 16) | (data[i + 1] << 8) | data[i + 2];
+      const key = ((data[i] << 24) | (data[i + 1] << 16) | (data[i + 2] << 8) | data[i + 3]) >>> 0;
       counts.set(key, (counts.get(key) || 0) + 1);
       sampled++;
       pixels.push(key);

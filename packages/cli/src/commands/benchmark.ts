@@ -18,6 +18,9 @@ interface ConfigFile {
   /** Per-page override of runTimeoutMs, keyed by page name. */
   runTimeouts?: Record<string, number>;
   port?: number;
+  repeatRuns?: number;
+  panSteps?: number;
+  panSettleMs?: number;
 }
 
 const PLUGIN_REGISTRY: Record<string, new () => MetricPlugin> = {
@@ -38,9 +41,12 @@ interface Args {
   runTimeoutMs?: number;
   runTimeouts?: Record<string, number>;
   port?: number;
+  repeatRuns?: number;
+  panSteps?: number;
+  panSettleMs?: number;
 }
 
-function parseArgs(argv: string[]): Args {
+export function parseArgs(argv: string[]): Args {
   const pages: string[] = [];
   let runs = 11;
   let out = "results.json";
@@ -51,6 +57,9 @@ function parseArgs(argv: string[]): Args {
   let runTimeoutMs: number | undefined;
   let runTimeouts: Record<string, number> | undefined;
   let port: number | undefined;
+  let repeatRuns: number | undefined;
+  let panSteps: number | undefined;
+  let panSettleMs: number | undefined;
 
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === "--pages" && i + 1 < argv.length) {
@@ -89,6 +98,9 @@ function parseArgs(argv: string[]): Args {
           runTimeoutMs = config.runTimeoutMs;
         if (config.runTimeouts) runTimeouts = config.runTimeouts;
         if (config.port !== undefined) port = config.port;
+        repeatRuns = config.repeatRuns;
+        panSteps = config.panSteps;
+        panSettleMs = config.panSettleMs;
         if (config.fixtures) {
           for (const [pageName, rel] of Object.entries(config.fixtures)) {
             fixtures[pageName] = path.isAbsolute(rel)
@@ -124,6 +136,9 @@ function parseArgs(argv: string[]): Args {
     runTimeoutMs,
     runTimeouts,
     port,
+    repeatRuns,
+    panSteps,
+    panSettleMs,
   };
 }
 
@@ -153,6 +168,9 @@ export async function run(argv: string[]): Promise<void> {
         : undefined,
     runTimeoutMs: args.runTimeoutMs,
     runTimeouts: args.runTimeouts,
+    repeatRuns: args.repeatRuns,
+    panSteps: args.panSteps,
+    panSettleMs: args.panSettleMs,
   });
 
   const plugins: MetricPlugin[] = args.metrics.map((name) => {

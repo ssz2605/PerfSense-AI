@@ -701,3 +701,24 @@ describe("report required fingerprint cells", () => {
     }
   });
 });
+
+describe("report harness mismatch is never a green result", () => {
+  it("fails and asks for a capture even when nothing else is missing", async () => {
+    process.env.PERFSENSE_REF = "bbbbbbb";
+    let captured = "";
+    console.log = (msg?: unknown) => {
+      captured += String(msg ?? "");
+    };
+    const failed = await run([
+      "--baseline", writeBaseline("aaaaaaa"),
+      "--current", writeCurrent(),
+      "--format", "json",
+    ]);
+    const report = JSON.parse(captured);
+    expect(failed).toBe(true);
+    expect(report.check.summary.captureNeeded).toBe(true);
+    expect(report.prComment).toContain("Not compared");
+    expect(report.prComment).not.toContain("No significant regression");
+    expect(report.prComment).not.toContain("✅ Passed");
+  });
+});

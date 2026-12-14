@@ -8,8 +8,11 @@ inputs:
     description: 'openai | anthropic | ollama'
     default: 'openai'
   ai-model:
-    description: 'Model name'
-    default: 'gpt-4o-mini'
+    description: "Model name (empty selects the provider's default)"
+    default: ''
+  github-token:
+    description: 'Token used to post the PR comment'
+    default: ${{ github.token }}
   fail-on-regression:
     description: 'true | false'
     default: 'false'

@@ -261,6 +261,33 @@ function directionConsistent(
   return null;
 }
 
+/**
+ * A git diff as seen by one metric: only the perf-sensitive hunks in files on
+ * that metric's code path. Without this, confidence came from "some file is on
+ * the path" while the cited hunk was simply the first one in the diff.
+ */
+function scopeToMetric(evidence: Evidence, metric: string): Evidence {
+  if (evidence.type !== 'git-diff') return evidence;
+  const markers = getCodePathMarkers(metric).map((m) => m.toLowerCase());
+  const onPath = (file: string) => markers.some((m) => file.toLowerCase().includes(m));
+  const isPerf = (h: EvidenceHighlight) => h.label.toLowerCase().startsWith('perf-sensitive');
+  const hit = (h: EvidenceHighlight) => isPerf(h) && onPath(h.value.split(/:\d+:|:\s/)[0]);
+  if (!evidence.highlights.some(hit)) return evidence;
+  const details = (evidence.details ?? {}) as {
+    changes?: Array<{ file?: string }>;
+    perfSensitive?: Array<{ file?: string }>;
+  };
+  return {
+    ...evidence,
+    highlights: evidence.highlights.filter((h) => !isPerf(h) || hit(h)),
+    details: {
+      ...details,
+      changes: details.changes?.filter((c) => c.file && onPath(c.file)),
+      perfSensitive: details.perfSensitive?.filter((p) => p.file && onPath(p.file)),
+    },
+  };
+}
+
 function isRelevantFor(evidenceType: EvidenceType, metric: string): boolean {
   return getRelevantTypes(metric).includes(evidenceType);
 }
@@ -340,7 +367,9 @@ function assignConfidence(
     // metric's measured code path is strong evidence, gated on direction
     // consistency with the observed regression.
     const perfHl = perfSensitiveHighlight(evidence);
-    const onPath = perfHl ? diffTouchesMetricPath(evidence, metric) : false;
+    const onPath = perfHl
+      ? diffTouchesMetricPath({ ...evidence, highlights: [perfHl], details: {} }, metric)
+      : false;
     if (perfHl && onPath) {
       const direction = perfDirection(perfHl);
       const consistent = directionConsistent(direction, regression.deltaPercent);
@@ -555,7 +584,7 @@ function buildRationale(
       parts.push(`The direction of the change relative to ${metric} is not explicit in the diff.`);
     }
     parts.push(
-      `This change is the likely cause because the diff lands on the measured code path and carries a performance-sensitive signal.`,
+      'This makes it the likely cause candidate. Overlap with the measured code path is not proof that it caused the change.',
     );
     return parts.join(' ');
   }
@@ -585,7 +614,7 @@ export function correlate(input: CorrelationInput): CorrelationResult {
     // Step 3: Rank evidence — priority by type, then by confidence descending
     const ranked: RankedEvidence[] = allEvidence
       .map((ev) => {
-        const { tier, label } = assignConfidence(ev, reg.metric, reg);
+        const { tier, label } = assignConfidence(scopeToMetric(ev, reg.metric), reg.metric, reg);
         const rankedEv: RankedEvidence = {
           ...ev,
           relevance: tier,
@@ -606,9 +635,10 @@ export function correlate(input: CorrelationInput): CorrelationResult {
     let likelyCause: LikelyCause | null = null;
     const top = ranked[0];
     if (top && top.relevance !== 'inconclusive' && top.relevance !== 'weak') {
-      const source = extractSource(top);
+      const scoped = scopeToMetric(top, reg.metric) as RankedEvidence;
+      const source = extractSource(scoped);
       const { sourceLocation, blame } = resolveSourceIfPossible(source, sourceMapDir, repoDir);
-      const causeEvidence = buildCauseEvidence(top, reg);
+      const causeEvidence = buildCauseEvidence(scoped, reg);
       likelyCause = {
         description: top.summary,
         source,

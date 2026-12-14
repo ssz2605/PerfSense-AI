@@ -19,3 +19,22 @@ describe('gitBlame', () => {
     }
   });
 });
+
+describe('gitBlame commit message', () => {
+  it('reports the commit subject, not the blamed line of source', () => {
+    const fs = require('fs');
+    const os = require('os');
+    const { execFileSync } = require('child_process');
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'perfsense-blame-'));
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, stdio: 'pipe' });
+    try {
+      git('init', '-q');
+      fs.writeFileSync(path.join(repo, 'a.js'), 'const x = 1;\n');
+      git('add', 'a.js');
+      git('-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', 'add constant');
+      expect(gitBlame('a.js', 1, repo)!.message).toBe('add constant');
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+});

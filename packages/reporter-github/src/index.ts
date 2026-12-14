@@ -601,7 +601,10 @@ export function generatePRComment(
     );
     lines.push("");
   }
-  if (regressions.length > 0) {
+  const notCompared = result.baselineMeta?.harness?.state === "mismatch";
+  if (notCompared && regressions.length === 0 && changed.length === 0) {
+    lines.push("⛔ Not compared — re-capture the baseline");
+  } else if (regressions.length > 0) {
     lines.push("🔴 Performance regression detected");
     lines.push("");
     lines.push(
@@ -640,7 +643,9 @@ export function generatePRComment(
   lines.push("| Fixture | Result |");
   lines.push("|---|---|");
   for (const view of views) {
-    const s = fixtureSummaryStatus(view);
+    const s = notCompared
+      ? { icon: "⛔", label: "Not compared" }
+      : fixtureSummaryStatus(view);
     lines.push(`| ${view.displayName} | ${s.icon} ${s.label} |`);
   }
   if (views.length === 0) {

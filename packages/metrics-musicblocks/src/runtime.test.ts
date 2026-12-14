@@ -3,6 +3,7 @@ import type { Page } from "playwright";
 import {
   installExecutionCollector,
   installRefreshCanvasCounter,
+  installTransportCollector,
   readPerfsense,
 } from "./runtime";
 
@@ -99,37 +100,43 @@ describe("installExecutionCollector", () => {
   });
 });
 
+/** Mirrors js/activity.js: the #7923 guard returns before _startRenderLoop(). */
+function fakeActivity() {
+  const activity = {
+    _suppressRefresh: false,
+    _startRenderLoop: () => undefined,
+    refreshCanvas() {
+      if (activity._suppressRefresh) return;
+      activity._startRenderLoop();
+    },
+  };
+  return activity;
+}
+const bridgeFor = (activity: object) => ({
+  stage: { update: () => undefined },
+  blocks: { activity },
+});
+
 describe("installRefreshCanvasCounter", () => {
-  it("counts calls through the wrapper and records that it latched", async () => {
+  it("counts repaints that get past the #7923 guard, not suppressed ones", async () => {
     const page = fakePage();
-    let calls = 0;
-    const refreshCanvas = () => {
-      calls++;
-    };
-    win.__mb = {
-      stage: { update: () => undefined },
-      render: { refreshCanvas },
-    };
-
+    const activity = fakeActivity();
+    win.__mb = bridgeFor(activity);
     await installRefreshCanvasCounter(page, 2000);
-    const render = (win.__mb as Record<string, Record<string, unknown>>).render as
-      Record<string, () => void>;
     const ps = win.__perfsense as Record<string, unknown>;
-    // Three requests through the wrapper, one direct call on the original.
-    render.refreshCanvas();
-    render.refreshCanvas();
-    render.refreshCanvas();
-    refreshCanvas();
 
-    expect(calls).toBe(4);
-    expect(ps.refreshCanvasCalls).toBe(3);
-    expect(ps.refreshCanvasLatched).toBe(true);
+    activity._suppressRefresh = true;
+    activity.refreshCanvas();
+    activity.refreshCanvas();
+    expect(ps.refreshCanvasCalls).toBe(0);
+
+    activity._suppressRefresh = false;
+    activity.refreshCanvas();
+    expect(ps.refreshCanvasCalls).toBe(1);
   });
 
-  it("retries until window.__mb.render exists", async () => {
-    // __mb.stage and __mb.render are created at different points of activity
-    // init. A single attempt that found the stage but not the render object
-    // used to give up for good and leave the metric null on all five runs.
+  it("retries until window.__mb.blocks.activity exists", async () => {
+    // The bridge is assigned one property at a time during activity init.
     const page = fakePage();
     let polls = 0;
     const inner = page.evaluate.bind(page);
@@ -139,10 +146,7 @@ describe("installRefreshCanvasCounter", () => {
     ) => {
       polls++;
       if (polls >= 4) {
-        win.__mb = {
-          stage: { update: () => undefined },
-          render: { refreshCanvas: () => undefined },
-        };
+        win.__mb = bridgeFor(fakeActivity());
       }
       return inner(fn as never, arg as never);
     };
@@ -153,7 +157,7 @@ describe("installRefreshCanvasCounter", () => {
     ).toBe(true);
   });
 
-  it("fails loudly when the render bridge never appears", async () => {
+  it("fails loudly when the app object never appears", async () => {
     const page = fakePage();
     win.__mb = { stage: { update: () => undefined } };
     await expect(installRefreshCanvasCounter(page, 50)).rejects.toThrow(
@@ -168,10 +172,7 @@ describe("installRefreshCanvasCounter", () => {
 describe("readPerfsense: latched-zero is not the same as never-installed", () => {
   it("reports a healthy latched 0 as 0", async () => {
     const page = fakePage();
-    win.__mb = {
-      stage: { update: () => undefined },
-      render: { refreshCanvas: () => undefined },
-    };
+    win.__mb = bridgeFor(fakeActivity());
     await installRefreshCanvasCounter(page, 2000);
 
     const out = await readPerfsense(page);
@@ -207,5 +208,27 @@ describe("readPerfsense: latched-zero is not the same as never-installed", () =>
     };
     const real = await readPerfsense(page);
     expect(real.maxDepth).toBe(100);
+  });
+});
+
+describe("installTransportCollector", () => {
+  it("tracks scheduled-but-unfired events and clears them on cancel", async () => {
+    const page = fakePage();
+    const callbacks: Array<(t: number) => void> = [];
+    const transport = {
+      schedule: (cb: (t: number) => void) => callbacks.push(cb),
+      cancel: () => undefined,
+    };
+    win.__mb = { stage: { update: () => undefined }, logo: { synth: { transport } } };
+
+    await installTransportCollector(page);
+    transport.schedule(() => undefined);
+    transport.schedule(() => undefined);
+    const state = (win.__perfsense as any).transport;
+    expect(state.pending).toBe(2);
+    callbacks[0](0);
+    expect(state.pending).toBe(1);
+    transport.cancel();
+    expect(state.pending).toBe(0);
   });
 });

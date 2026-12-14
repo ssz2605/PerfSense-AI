@@ -71,10 +71,9 @@ export const BENCHMARK_MATRIX: FixtureContract[] = [
   {
     fixture: "RainbowConnection.html",
     displayName: "Rainbow Connection",
-    // refreshCanvasCallCount is the direct read on PR #7923: with
-    // _suppressRefresh set, refreshCanvas() returns early during decode and
-    // the load repaints almost nothing. Best-guess timing (projectLoadTime)
-    // only sees the side effect.
+    // refreshCanvasCallCount is the direct read on PR #7923: it counts the
+    // repaints that get past the _suppressRefresh guard during the load. Timing
+    // (projectLoadTime) only sees the side effect.
     // peakHeapDuringExport covers the memory half of PR #7970, which bought a
     // ~23x export speedup and left its memory cost with no cell watching it.
     // The cell reads total heap during the phase (v2 baseline median
@@ -112,6 +111,9 @@ export const BENCHMARK_MATRIX: FixtureContract[] = [
     // deterministic values for both, and reverting either PR moves its cell.
     exactMetrics: ["refreshCanvasCallCount", "maxDepth"],
     requiredMetrics: ["refreshCanvasCallCount", "maxDepth"],
+    // The repaint count moves by one between identical loads (6114/6115), and
+    // removing the guard moves it to 39634. 60 is about 1% of the healthy value.
+    exactTolerance: { refreshCanvasCallCount: 60 },
     // saveAsLilypondTime alone stays warn-only: its measured spread sits at its
     // own threshold, so a delta there is reported but does not fail the run by
     // itself. exportMIDITime dropped the cap so an export slowdown can fail the
@@ -532,8 +534,8 @@ export const FINGERPRINT_EXPLANATIONS: Record<string, FingerprintExplanation> = 
       "(~4861); reset false in its error paths (~4987, ~5537, ~5556) and in " +
       "cleanupAfterLoad's finally (~6511), which then calls refreshCanvas()",
     meaning:
-      "Rose into the hundreds means the load is repainting between decode stages " +
-      "again, i.e. the guard was removed. A healthy build records 0.",
+      "A several-fold rise means the load is repainting for every block again, " +
+      "i.e. the guard was removed (about 6,100 healthy, 39,600 without it).",
   },
   maxDepth: {
     pr: 7970,

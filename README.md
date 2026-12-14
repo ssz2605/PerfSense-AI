@@ -22,6 +22,10 @@ PerfSense is **warn-only by default**. It reports regressions without blocking p
 
 Projects can optionally enable enforcement with `fail-on-regression: 'true'` if they want performance regressions to fail the GitHub check.
 
+> **Status (December 2026): not production ready.** The benchmark contract is specific to Music Blocks,
+> the GitHub Action cannot yet run outside this repository, and CLI and packages are unpublished.
+> See [docs/AUDIT-2026-12.md](docs/AUDIT-2026-12.md).
+
 ---
 
 ## Quick Start
@@ -98,7 +102,8 @@ npx perfsense check \
 
 PerfSense can run automatically on pull requests.
 
-Add a workflow such as:
+The action is not published yet (its `dist/` is not committed and `perfsense` is not on npm),
+so the example below shows the intended usage rather than something that works today:
 
 ```yaml
 name: Performance
@@ -168,9 +173,22 @@ This helps distinguish normal benchmark variation from meaningful performance ch
 
 ---
 
+## Fingerprint metrics and the harness gate
+
+Some cells are deterministic counters that stand for one optimization. They are compared for
+equality and report `CHANGED` when they move either way.
+
+A baseline records the PerfSense revision that captured it (`PERFSENSE_REF`). If a run uses a
+different revision, no verdicts are issued, the report says **Not compared** and exits 1 until
+the baseline is captured again.
+
+---
+
 ## Evidence Collection
 
-When a regression is detected, PerfSense can collect supporting evidence:
+Today `report` (the PR comment) uses **git diff evidence only**. `check` additionally re-runs
+regressed pages and records page timing, network requests and git diff. The `evidence-trace` and
+`evidence-network` packages are not wired in. The full intended set is:
 
 - Chrome performance traces
 - Performance API measurements
@@ -267,8 +285,8 @@ If AI is disabled, PerfSense continues to provide statistical results and eviden
 | Provider | Default Model | API Key |
 |---|---|---|
 | OpenAI | `gpt-4o-mini` | Required |
-| Anthropic | `claude-3-haiku-20240307` | Required |
-| Ollama | `llama3` | Not required |
+| Anthropic | `claude-haiku-5-5` | Required |
+| Ollama | `llama3.1:8b` | Not required |
 
 ---
 
@@ -388,23 +406,26 @@ perfsense cache \
 PerfSense supports application-specific metrics through plugins.
 
 ```typescript
-import type { MetricPlugin } from '@perfsense/core';
+import type { MetricPlugin, MetricMeta, MetricValue } from '@perfsense/core';
 import type { Page } from 'playwright';
 
 export class MyMetric implements MetricPlugin {
-  name = 'myMetric';
+  readonly name = 'myMetric';
+  readonly meta: MetricMeta = { unit: 'ms', lowerIsBetter: true, type: 'duration' };
 
   async setupPage(page: Page): Promise<void> {
     // Optional setup before navigation
   }
 
-  async extractMetric(page: Page): Promise<number | null> {
-    return await page.evaluate(() => performance.now());
+  async extractMetric(page: Page): Promise<MetricValue> {
+    const value = await page.evaluate(() => performance.now());
+    return { name: this.name, value, meta: this.meta };
   }
 }
 ```
 
-Register the plugin through the benchmark configuration.
+There is no config-only registration yet: add the class to a plugin registry, and list the metric
+for its fixture in `packages/benchmark-matrix`, which currently drops anything it does not know.
 
 This allows PerfSense to work with application-specific performance metrics in addition to standard web metrics.
 

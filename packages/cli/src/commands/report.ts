@@ -271,7 +271,9 @@ export async function run(argv: string[]): Promise<boolean> {
   const allResults: CheckResultEntry[] = [];
   let hasRegression = false;
   let hasWarning = false;
-  let captureNeeded = false;
+  // A withheld comparison is not a clean one: without this, a stale harness pin
+  // turns every PR green until somebody re-captures the baseline.
+  let captureNeeded = harnessMismatch;
 
   for (const pageResult of current) {
     const pageName = pageResult.page;
@@ -654,7 +656,7 @@ export async function run(argv: string[]): Promise<boolean> {
 
   if (aiNeeded && aiProvider) {
     try {
-      const { generateAIAnalysis } = require("@perfsense/ai-provider");
+      const { generateAIAnalysis, providerEnvKey } = require("@perfsense/ai-provider");
       const gitContext = {
         commit: "HEAD",
         message: "",
@@ -682,13 +684,12 @@ export async function run(argv: string[]): Promise<boolean> {
           /* best-effort */
         }
       }
-      const effectiveApiKey =
-        apiKey || process.env.OPENAI_API_KEY || process.env.ANTHROPIC_API_KEY;
+      const effectiveApiKey = apiKey || providerEnvKey(aiProvider);
       const aiConfig = {
         provider: aiProvider as any,
         apiKey: effectiveApiKey,
-        model:
-          aiModel || (aiProvider === "ollama" ? "llama3.1:8b" : "gpt-4o-mini"),
+        // Empty selects the provider's own default model.
+        model: aiModel ?? "",
       };
       if (effectiveApiKey || aiProvider === "ollama") {
         // Holistic analysis only when there is something to analyze.

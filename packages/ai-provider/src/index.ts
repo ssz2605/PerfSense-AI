@@ -32,7 +32,7 @@ export interface AIProviderConfig {
 
 const DEFAULT_MODELS: Record<AIProvider, string> = {
   openai: 'gpt-4o-mini',
-  anthropic: 'claude-3-haiku-20240307',
+  anthropic: 'claude-haiku-5-5',
   ollama: 'llama3.1:8b',
 };
 
@@ -319,12 +319,19 @@ export async function analyzeRegression(
   }
 }
 
+/** The environment key belonging to this provider, never another vendor's. */
+export function providerEnvKey(provider: AIProvider): string | undefined {
+  if (provider === 'openai') return process.env.OPENAI_API_KEY;
+  if (provider === 'anthropic') return process.env.ANTHROPIC_API_KEY;
+  return undefined;
+}
+
 export async function generateAIAnalysis(
   correlation: CorrelationResult,
   gitContext: GitContext,
   config: AIProviderConfig,
 ): Promise<AIOutput | null> {
-  const apiKey = config.apiKey || process.env.OPENAI_API_KEY || process.env.ANTHROPIC_API_KEY;
+  const apiKey = config.apiKey || providerEnvKey(config.provider);
   if (!apiKey && config.provider !== 'ollama') {
     return null;
   }

@@ -189,3 +189,24 @@ describe('AI request failure reporting', () => {
     }
   });
 });
+
+describe('provider key isolation', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  it('never sends one vendor\'s key to another', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubEnv('OPENAI_API_KEY', 'openai-secret');
+    vi.stubEnv('ANTHROPIC_API_KEY', '');
+    const result = await generateAIAnalysis(
+      mockCorrelation,
+      { commit: 'abc', message: 'test', author: 'dev', filesChanged: [] },
+      { provider: 'anthropic', model: '' },
+    );
+    expect(result).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});

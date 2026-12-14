@@ -925,3 +925,47 @@ describe('focusCorrelation', () => {
     expect(focused.crossMetricCauses[0].affectedMetrics).not.toContain('exportMIDITime');
   });
 });
+
+describe('attribution stays on the measured code path', () => {
+  const regression = {
+    metric: 'bootstrapTotal', baselineMedian: 100, currentMedian: 200, deltaPercent: 100,
+    pValue: 0.009, effectSize: 1, confidenceInterval: [190, 210] as [number, number],
+  };
+  const diff = (perf: Array<{ file: string; line: number }>, changed: string[]) => ({
+    id: 'g', type: 'git-diff' as const, metricName: 'bootstrapTotal', timestamp: 0, confidence: 1,
+    summary: 's',
+    highlights: perf.map((p) => ({
+      label: 'Perf-sensitive change',
+      value: `${p.file}:${p.line}: Added repeated work (added)`,
+      severity: 'warning' as const,
+    })),
+    details: {
+      changes: changed.map((file) => ({ file })),
+      perfSensitive: perf.map((p) => ({ ...p, direction: 'added' })),
+    },
+  });
+
+  it('cites the on-path hunk, not whichever hunk came first', () => {
+    const ev = diff(
+      [{ file: 'js/widgets/tempo.js', line: 10 }, { file: 'js/loader.js', line: 510 }],
+      ['js/widgets/tempo.js', 'js/loader.js'],
+    );
+    const cause = correlate({ regression: [regression], evidence: [ev], metricSchemas: {} })
+      .metrics.bootstrapTotal.likelyCause!;
+    expect(cause.source).toBe('js/loader.js:510');
+    expect(cause.causeEvidence!.file).toBe('js/loader.js');
+  });
+
+  it('names no cause when the only perf-sensitive hunk is off the path', () => {
+    const ev = diff([{ file: 'js/widgets/tempo.js', line: 10 }], ['js/widgets/tempo.js', 'js/loader.js']);
+    const result = correlate({ regression: [regression], evidence: [ev], metricSchemas: {} });
+    expect(result.metrics.bootstrapTotal.likelyCause).toBeNull();
+  });
+
+  it('does not present correlation as proof', () => {
+    const ev = diff([{ file: 'js/loader.js', line: 510 }], ['js/loader.js']);
+    const cause = correlate({ regression: [regression], evidence: [ev], metricSchemas: {} })
+      .metrics.bootstrapTotal.likelyCause!;
+    expect(cause.rationale).toContain('not proof');
+  });
+});

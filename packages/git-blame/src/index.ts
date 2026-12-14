@@ -54,8 +54,8 @@ function parsePorcelain(output: string, lineNumber: number): BlameResult | null 
     } else if (line.startsWith('author-time ')) {
       const ts = parseInt(line.slice(11), 10);
       result.date = new Date(ts * 1000).toISOString();
-    } else if (line.startsWith('\t')) {
-      result.message = line.slice(1);
+    } else if (line.startsWith('summary ')) {
+      result.message = line.slice(8);
     }
   }
   return result;
