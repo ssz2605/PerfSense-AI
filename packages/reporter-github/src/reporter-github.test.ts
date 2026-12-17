@@ -364,7 +364,7 @@ describe('report structure', () => {
     expect(fullIdx).toBeGreaterThan(detailsIdx);
     expect(artifactsIdx).toBeGreaterThan(fullIdx);
     expect(comment).toContain('🟢 No significant regression');
-    expect(comment).toContain('- [Full results JSON](./perfsense-results.json)');
+    expect(comment).toContain('- Raw runs and `report.json` are in the uploaded `perfsense-report-*` artifact (`compare --out`).');
   });
 
   it('does not expose confidence or internal correlation scores', () => {

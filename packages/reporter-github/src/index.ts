@@ -736,7 +736,7 @@ export function generatePRComment(
   // ── Artifacts ────────────────────────────────────────────────────────
   lines.push("## Artifacts");
   lines.push("");
-  lines.push("- [Full results JSON](./perfsense-results.json)");
+  lines.push("- Raw runs and `report.json` are in the uploaded `perfsense-report-*` artifact (`compare --out`).");
   lines.push("");
 
   // ── Footer: which environment field actually differed ───────────────
