@@ -1,503 +1,215 @@
 # PerfSense
 
-A performance regression detection framework that compares benchmark results against baselines, collects supporting evidence, and optionally provides AI-assisted analysis.
+Did this change make the application slower, heavier, or undo an optimization?
 
-## What It Does
+PerfSense loads a web app in Chromium, measures it repeatedly, and compares the change with its
+base revision. AI is optional and never decides a verdict.
 
-PerfSense answers a simple question:
+> **Status (December 2026): pre-release, not production ready.** It is tested on Windows against
+> local projects and Music Blocks. The GitHub Action and CI workflow have **not yet run on
+> GitHub**. See [Known limitations](#known-limitations) and
+> [the audit](docs/AUDIT-2026-12.md).
 
-> **Did this change make the application slower?**
+## Verdicts
 
-It runs the same benchmark multiple times, compares current results against a stored baseline, and reports meaningful performance changes.
+| Verdict | Exit code | Meaning |
+|---|---:|---|
+| `pass` | 0 | Every approved cell was compared and none regressed |
+| `regression` | 1 | A cell is `REGRESSION` or `CHANGED` |
+| `incomplete` | 2 | Something could not be compared. **This is not a pass** |
 
-For example:
+`incomplete` covers a missing measurement, a failed or timed-out run, no baseline, a baseline from
+another PerfSense revision or machine, and a baseline older than 30 days. Timing cells that fail
+to certify for those reasons still report a regression when they are clearly worse.
 
-| Metric | Baseline | Current | Change |
-|---|---:|---:|---:|
-| Load Time | 19.2s | 25.1s | +30.7% |
-| FCP | 420ms | 428ms | +1.9% |
-| Render Time | 3.2ms | 4.1ms | +28.1% |
+`compare`, `report` and `check` share one comparison, so they cannot disagree.
 
-PerfSense is **warn-only by default**. It reports regressions without blocking pull requests.
+## Quick start
 
-Projects can optionally enable enforcement with `fail-on-regression: 'true'` if they want performance regressions to fail the GitHub check.
-
-> **Status (December 2026): not production ready.** The benchmark contract is specific to Music Blocks,
-> the GitHub Action cannot yet run outside this repository, and CLI and packages are unpublished.
-> See [docs/AUDIT-2026-12.md](docs/AUDIT-2026-12.md).
-
----
-
-## Quick Start
+Requires Node 22 and pnpm 12.
 
 ```bash
-# 1. Clone and install
-git clone <repository-url>
-cd perfsense
 pnpm install
 pnpm build
-
-# 2. Benchmark a page
-npx perfsense benchmark \
-  --pages <page-or-pages> \
-  --runs 5 \
-  --out results.json
-
-# 3. Save a baseline
-npx perfsense baseline save \
-  --from results.json \
-  --out baseline.json
-
-# 4. Compare current results against the baseline
-npx perfsense check \
-  --baseline baseline.json \
-  --current results.json \
-  --statistical \
-  --format json
+pnpm --filter @perfsense/driver-playwright exec playwright install chromium
 ```
 
----
-
-## How It Works
-
-```text
-              Application / PR
-                    │
-                    ▼
-             Playwright Driver
-                    │
-                    ▼
-              Run benchmarks
-                    │
-                    ▼
-             Collect metrics
-                    │
-          ┌─────────┴─────────┐
-          │                   │
-       Baseline            Current
-          │                   │
-          └─────────┬─────────┘
-                    ▼
-           Statistical Analysis
-                    │
-                    ▼
-            Regression Detection
-                    │
-                    ▼
-          Evidence + Correlation
-                    │
-              ┌─────┴─────┐
-              │           │
-           Optional      Git
-              AI        Evidence
-              │           │
-              └─────┬─────┘
-                    ▼
-              PR Report
-```
-
----
-
-## GitHub Action
-
-PerfSense can run automatically on pull requests.
-
-The action is not published yet (its `dist/` is not committed and `perfsense` is not on npm),
-so the example below shows the intended usage rather than something that works today:
-
-```yaml
-name: Performance
-
-on:
-  pull_request:
-    paths:
-      - '**.js'
-      - '**.ts'
-      - '**.tsx'
-      - '**.css'
-
-jobs:
-  perf:
-    runs-on: ubuntu-latest
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-
-      - name: Run PerfSense
-        uses: your-org/perfsense/github-action@v1
-        with:
-          config: './perfsense.config.json'
-          fail-on-regression: 'false'
-```
-
-Replace `your-org/perfsense` with the published GitHub Action repository.
-
-### Warn-Only by Default
-
-PerfSense does **not** block pull requests by default.
-
-When a regression is detected, the GitHub Action reports it in the PR without failing the check.
-
-If a project wants enforcement, it can explicitly enable it:
-
-```yaml
-- name: Run PerfSense
-  uses: your-org/perfsense/github-action@v1
-  with:
-    config: './perfsense.config.json'
-    fail-on-regression: 'true'
-```
-
-This allows teams to start with performance visibility before introducing performance gates.
-
----
-
-## Statistical Comparison
-
-Browser benchmarks naturally contain noise, so PerfSense does not rely on a single run or a raw average.
-
-It supports:
-
-- Median and percentile measurements
-- **Mann-Whitney U** statistical testing
-- **Cliff's delta** effect size
-- Regression classification
-
-Multiple benchmark runs are compared as distributions rather than relying on a single measurement.
-
-This helps distinguish normal benchmark variation from meaningful performance changes.
-
----
-
-## Fingerprint metrics and the harness gate
-
-Some cells are deterministic counters that stand for one optimization. They are compared for
-equality and report `CHANGED` when they move either way.
-
-A baseline records the PerfSense revision that captured it (`PERFSENSE_REF`). If a run uses a
-different revision, no verdicts are issued, the report says **Not compared** and exits 1 until
-the baseline is captured again.
-
----
-
-## Evidence Collection
-
-Today `report` (the PR comment) uses **git diff evidence only**. `check` additionally re-runs
-regressed pages and records page timing, network requests and git diff. The `evidence-trace` and
-`evidence-network` packages are not wired in. The full intended set is:
-
-- Chrome performance traces
-- Performance API measurements
-- Network waterfalls
-- Git diffs
-- Changed files
-- Source-map locations
-- Git blame information
-
-The goal is to move from:
-
-> "The application became slower."
-
-to:
-
-> "This metric increased by 30%, and the change overlaps with code modified in this PR."
-
-PerfSense provides evidence for investigation rather than claiming that correlation automatically proves causation.
-
----
-
-## Correlation Engine
-
-The correlation engine combines performance results with collected evidence.
-
-It can:
-
-- group related evidence
-- rank potential causes
-- assign confidence levels
-- associate metrics with changed files
-- deduplicate overlapping evidence
-
-Example:
-
-```text
-Load Time Regression
-        │
-        ▼
-Chrome Trace
-        │
-        ▼
-Long Task
-        │
-        ▼
-Source Map
-        │
-        ▼
-src/components/Stage.ts:142
-        │
-        ▼
-Git Diff / Blame
-        │
-        ▼
-Potentially related change
-```
-
----
-
-## Optional AI Analysis
-
-AI is an **optional final analysis layer**.
-
-The pipeline is:
-
-```text
-Metrics
-   ↓
-Statistics
-   ↓
-Regression Detection
-   ↓
-Evidence
-   ↓
-Correlation
-   ↓
-Optional AI
-   ↓
-Report
-```
-
-AI does not decide whether a regression occurred.
-
-Instead, it uses the already-collected results and evidence to produce a concise explanation.
-
-For example:
-
-> "Load time increased by 31% across benchmark runs. The regression overlaps with changes in the initialization path and is associated with a new 312ms main-thread task."
-
-If AI is disabled, PerfSense continues to provide statistical results and evidence without any model call.
-
-### Supported Providers
-
-| Provider | Default Model | API Key |
-|---|---|---|
-| OpenAI | `gpt-4o-mini` | Required |
-| Anthropic | `claude-haiku-5-5` | Required |
-| Ollama | `llama3.1:8b` | Not required |
-
----
-
-## Example PR Report
-
-```text
-## PerfSense AI - Performance Report
-
-### Summary
-
-| Metric | Baseline | Current | Delta | Status |
-|---|---:|---:|---:|---|
-| LCP | 1850.0ms | 2134.0ms | +15.3% | :x: |
-| FCP | 420.0ms | 428.0ms | +1.9% | :white_check_mark: |
-| playbackLatency | 2.8ms | 38.9ms | +1289.0% | :x: |
-
-### :x: LCP: +15.3%
-
-**Likely cause:** Main thread blocked 312ms by layout recalculation
-
-- **Source:** `src/components/Stage.ts:142`
-- **Commit:** `a1b2c3d` by @shrey - "Add animated block transitions"
-- **Evidence:** Chrome trace (312ms long task)
-
-### :x: playbackLatency: +1289%
-
-**Likely cause:** AudioContext.createBuffer blocked 42ms
-
-- **Source:** `src/audio/engine.ts:87`
-- **Commit:** `d4e5f6g` by @shrey - "Refactor audio buffer allocation"
-- **Evidence:** Chrome trace (42ms long task)
-
-<details>
-<summary>AI Analysis</summary>
-
-The LCP regression appears to be caused by commit
-a1b2c3d which added a layout recalculation.
-
-</details>
-
-<details>
-<summary>Artifacts</summary>
-
-- [Full results JSON](./perfsense-results.json)
-
-</details>
-```
-
-The report is informational by default. A regression does not automatically block a pull request.
-
----
-
-## CLI
-
-### Benchmark
+PerfSense is not published to npm. Run the CLI as `node packages/cli/dist/index.js`, shown below
+as `perfsense`.
 
 ```bash
-perfsense benchmark \
-  --pages <files> \
-  --runs <n> \
-  --config <config> \
-  --out <file>
+# Compare two checkouts of your app (recommended)
+perfsense compare --config perfsense.config.json --base-dir ../base --head-dir . --out report
+
+# Or two servers you already run
+perfsense compare --config perfsense.config.json --base-url http://localhost:3000 --head-url http://localhost:3001
 ```
 
-### Baseline
+## Configuration
 
-```bash
-perfsense baseline save \
-  --from <results.json> \
-  --out <baseline.json>
-
-perfsense baseline load \
-  --file <baseline.json>
-```
-
-### Regression Check
-
-```bash
-perfsense check \
-  --baseline <baseline.json> \
-  --current <results.json> \
-  --statistical \
-  --format json
-```
-
-### Full Report
-
-```bash
-perfsense report \
-  --baseline <baseline.json> \
-  --current <results.json> \
-  --repository <dir> \
-  --source-maps <dir>
-```
-
-Optional AI:
-
-```bash
-perfsense report \
-  --baseline <baseline.json> \
-  --current <results.json> \
-  --ai-provider openai \
-  --ai-model gpt-4o-mini
-```
-
-### Cache
-
-```bash
-perfsense cache \
-  --changed-files "file1,file2,..."
-```
-
----
-
-## Custom Metrics
-
-PerfSense supports application-specific metrics through plugins.
-
-```typescript
-import type { MetricPlugin, MetricMeta, MetricValue } from '@perfsense/core';
-import type { Page } from 'playwright';
-
-export class MyMetric implements MetricPlugin {
-  readonly name = 'myMetric';
-  readonly meta: MetricMeta = { unit: 'ms', lowerIsBetter: true, type: 'duration' };
-
-  async setupPage(page: Page): Promise<void> {
-    // Optional setup before navigation
-  }
-
-  async extractMetric(page: Page): Promise<MetricValue> {
-    const value = await page.evaluate(() => performance.now());
-    return { name: this.name, value, meta: this.meta };
+```json
+{
+  "pages": ["index.html"],
+  "metrics": ["loadTime", "lcp", "measure:startup", "count:renders", "pageHeap"],
+  "exactMetrics": ["count:renders"],
+  "runs": 7,
+  "runTimeoutMs": 60000,
+  "thresholds": {
+    "measure:startup": { "warning": 15, "fail": 30, "minAbsDelta": 5 }
   }
 }
 ```
 
-There is no config-only registration yet: add the class to a plugin registry, and list the metric
-for its fixture in `packages/benchmark-matrix`, which currently drops anything it does not know.
-
-This allows PerfSense to work with application-specific performance metrics in addition to standard web metrics.
-
----
-
-## Package Overview
-
-| Package | Description |
+| Key | Meaning |
 |---|---|
-| `@perfsense/core` | Shared types and interfaces |
-| `@perfsense/statistics` | Statistical analysis and regression classification |
-| `@perfsense/metrics-core` | Standard web performance metrics |
-| `@perfsense/driver-playwright` | Playwright benchmark driver |
-| `@perfsense/evidence-trace` | Chrome trace evidence |
-| `@perfsense/evidence-network` | Network evidence |
-| `@perfsense/evidence-git-diff` | Git diff evidence |
-| `@perfsense/correlation-engine` | Evidence correlation and ranking |
-| `@perfsense/source-mapper` | Source-map resolution |
-| `@perfsense/git-blame` | Git commit and author information |
-| `@perfsense/ai-provider` | OpenAI, Anthropic, and Ollama integration |
-| `@perfsense/reporter-github` | GitHub PR report generation |
-| `@perfsense/github-action` | GitHub Actions integration |
-| `@perfsense/cli` | Command-line interface |
+| `pages` | Paths relative to the served directory, or URLs |
+| `metrics` | See below |
+| `exactMetrics` | Deterministic counters. Any movement is `CHANGED` |
+| `exactTolerance` | Allowed difference per exact metric (default 0) |
+| `runs` | Pairs per page. Default 7; `compare` raises anything below 6 |
+| `warmup` | Discarded runs per side (default 1 in `compare`) |
+| `settleMs`, `runTimeoutMs`, `runTimeouts` | Waiting and time limits |
+| `thresholds` | Percent `warning` and `fail`; optional `minAbsDelta` in the metric's unit, `maxStatus`, `severe` |
+| `matrix` | `"musicblocks"`, `"none"`, or a list of fixture contracts. Defaults to Music Blocks only for `?mbPerf=1` pages |
+| `fixtures`, `scenarios` | Files to open and phases to run (Music Blocks) |
 
----
+Default thresholds are 10% warning and 25% fail; TTFB 10/30; FCP and LCP 5/10.
 
-## Project Structure
+### Metrics
 
-```text
-perfsense/
-├── packages/
-│   ├── core/
-│   ├── statistics/
-│   ├── metrics-core/
-│   ├── driver-playwright/
-│   ├── evidence-trace/
-│   ├── evidence-network/
-│   ├── evidence-git-diff/
-│   ├── correlation-engine/
-│   ├── source-mapper/
-│   ├── git-blame/
-│   ├── ai-provider/
-│   ├── reporter-github/
-│   ├── github-action/
-│   └── cli/
-├── e2e-tests/
-└── examples/
-    └── benchmark-pages/
+| Name | Measures |
+|---|---|
+| `ttfb`, `fcp`, `lcp` | Standard web timings (ms) |
+| `loadTime` | Navigation start to end of the load event (ms) |
+| `pageHeap` | JS heap after garbage collection (bytes) |
+| `measure:<name>` | Your `performance.measure("<name>", ...)` (ms) |
+| `count:<name>` | `window.__perfsenseCounters["<name>"]`; pair it with `exactMetrics` to guard an optimization |
+
+Music Blocks metrics come from `@perfsense/metrics-musicblocks` through the app's `window.__mb`
+bridge. Its latency cells measure how late a scheduled callback fired, and `exportRetainedHeap`
+measures heap still held after two further exports.
+
+## How a comparison works
+
+1. Base and head are served and measured **in the same job, in alternating pairs**, so a slow or
+   throttled host affects both sides.
+2. Timing and memory cells use a paired signed-rank test plus the percentage threshold and a
+   per-metric noise floor. A change that is large but not significant is a warning.
+3. Exact cells compare values.
+4. A timing regression must reproduce in a second set of pairs (`--no-confirm` disables this).
+5. The report warns when the host's own speed varied by 1.5x or more.
+
+Failed runs are recorded with their error. A metric that the base produced and the head did not
+never counts as unchanged.
+
+## Stored baselines
+
+`compare` is preferred. A stored baseline is measured on one day and machine and compared on
+another, so it can show that something got worse but often cannot certify that nothing did.
+
+```bash
+export PERFSENSE_REF=$(git -C /path/to/perfsense rev-parse --short HEAD)
+perfsense benchmark --config perfsense.config.json --out results.json
+perfsense baseline save --from results.json --out baseline.json --config perfsense.config.json
+perfsense baseline validate --baseline baseline.json
+
+# later, after changing the app
+perfsense benchmark --config perfsense.config.json --out results.json
+perfsense report --baseline baseline.json --current results.json --config perfsense.config.json
+perfsense check  --baseline baseline.json --current results.json --config perfsense.config.json
 ```
 
----
+A baseline is compatible when `PERFSENSE_REF` matches (without it every result is `incomplete`),
+the machine matches, and it is under 30 days old. After upgrading PerfSense, change the pinned
+revision and recapture the baseline **in the same change**.
+
+`check --tripwire-only` asks only whether Music Blocks' audio scheduler seam is still alive.
+
+## GitHub Action
+
+```yaml
+on: pull_request
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  perf:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: ssz2605/PerfSense-AI/packages/github-action@<commit-sha>
+        with:
+          config: perfsense.config.json
+          fail-on-regression: 'false'
+```
+
+The action builds PerfSense from its own checkout, checks out the pull request base beside the
+head, runs `compare`, writes the job summary, posts or updates one comment, and uploads the report
+and raw runs as an artifact. No stored baseline is involved. Pin to a commit SHA.
+
+| Input | Default | Meaning |
+|---|---|---|
+| `config` | `perfsense.config.json` | Read from the head checkout |
+| `base-ref` | PR base, else `HEAD~1` | Revision to compare against |
+| `build-command` | | Run in both checkouts before measuring |
+| `serve-dir` | `.` | Directory served from each checkout |
+| `runs` | from config | Pairs per page |
+| `fail-on-regression` | `false` | See below |
+| `api-key`, `ai-provider`, `ai-model` | | Optional AI text |
+
+Outputs: `verdict`, `report-dir`.
+
+| | `pass` | `regression` | `incomplete` |
+|---|---|---|---|
+| warn-only | success | success + warning | success + warning |
+| `fail-on-regression: 'true'` | success | **failure** | **failure** |
+
+If PerfSense cannot produce a report at all, the job fails in both modes. Pull requests from forks
+get a read-only token, so no comment is posted; the job summary still has the report. The action
+runs the pull request's code and `build-command`, so do not use it with `pull_request_target`.
+
+## AI analysis (optional)
+
+`--ai-provider openai|anthropic|ollama` with `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`. Each provider
+reads only its own key. Without a key, detection and reporting work unchanged. Requests time out
+after 60 s and retry twice on 429 or 5xx. Empty answers are rejected, and file names the evidence
+never mentioned are flagged. The text is labelled unverified; it can still be wrong.
+
+Evidence is the git diff from the merge base, source maps when `--source-maps` is given, and git
+blame. Overlap between a change and a slow metric is a lead, not proof of cause.
+
+## Troubleshooting
+
+| Symptom | Cause and fix |
+|---|---|
+| Everything `incomplete`, "Not compared" | Baseline and run used different `PERFSENSE_REF`. Recapture, or use `compare` |
+| `NO_BASELINE` on every cell | Baseline was saved without `--config` |
+| "No measurements for: page" | The page failed, timed out, or emits none of the configured metrics. Read the run errors above it |
+| Host-speed warning, noisy timings | Plug in the laptop, close other load, or raise `runs` |
+| "unknown metric" | See the metric table; custom names need `measure:` or `count:` |
+| Base revision "not available" in CI | Use `fetch-depth: 0` |
+
+## Known limitations
+
+- The action and CI workflow have not been executed on GitHub; Linux is unverified.
+- Chromium only. Timings from shared runners are noisy, and there is no correction for testing
+  many metrics at once, so expect occasional warnings on unchanged code.
+- Small timing regressions, roughly under the threshold or noise floor, are not detected.
+- An optimization is only protected if some metric observes its effect.
+- `compare` serves static files. Apps with a backend need `--base-url` and `--head-url`.
+- The Music Blocks contract is built in and depends on its `?mbPerf=1` bridge.
 
 ## Development
 
 ```bash
-pnpm install
-pnpm build
-pnpm lint
-pnpm test
-pnpm test -- --run e2e-tests/github-action.test.ts
+pnpm build && pnpm lint && pnpm test
 ```
 
----
+Packages: `core`, `statistics`, `metrics-core`, `metrics-musicblocks`, `benchmark-matrix`,
+`driver-playwright`, `evidence-git-diff`, `correlation-engine`, `source-mapper`, `git-blame`,
+`ai-provider`, `reporter-github`, `github-action`, `cli`.
 
-## Design Principles
-
-- **Compare results, don't guess.**
-- **Use repeated measurements instead of single runs.**
-- **Use statistics instead of arbitrary thresholds alone.**
-- **Provide evidence alongside regressions.**
-- **Keep AI optional.**
-- **Keep enforcement optional.**
-- **Keep the framework reusable across projects.**
-
-PerfSense is designed to make performance regressions **visible, reproducible, and explainable** without requiring developers to manually profile every change.
+A custom metric is a `MetricPlugin` (`setupPage`, `extractMetric`) added to a registry; most apps
+need only `measure:` and `count:`.

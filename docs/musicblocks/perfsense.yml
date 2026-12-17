@@ -1,0 +1,35 @@
+# PROPOSED replacement for Music Blocks .github/workflows/perfsense.yml.
+# Not applied to Music Blocks and never run on GitHub.
+#
+# It compares the pull request with its base in one job, so baseline.json,
+# PERFSENSE_REF re-pinning and the baseline refresh workflow are not needed.
+name: PerfSense
+
+on:
+  pull_request:
+    branches: [master]
+    paths: ['js/**', 'css/**', 'lib/**', 'sounds/**', 'index.html', 'examples/**', 'perfsense.config.json']
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: perfsense-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  perf:
+    runs-on: ubuntu-latest
+    # Every page is measured at least 14 times (6 pairs plus warm-up). Time the
+    # first run and trim pages or raise this before relying on it.
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: ssz2605/PerfSense-AI/packages/github-action@REPLACE_WITH_COMMIT_SHA
+        with:
+          config: perfsense.config.json
+          runs: '6'
+          fail-on-regression: 'false'
